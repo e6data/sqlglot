@@ -4461,6 +4461,48 @@ class TestE6(Validator):
             },
         )
 
+    def test_expression_interval_units(self):
+        # Cover the qualifiers accepted for dynamic interval amounts by the E6 planner.
+        units = (
+            "YEAR",
+            "QUARTER",
+            "MONTH",
+            "WEEK",
+            "DAY",
+            "HOUR",
+            "MINUTE",
+            "SECOND",
+            "MILLISECOND",
+        )
+        for unit in units:
+            for amount, expected in (
+                ("t.c", f'INTERVAL t."c" {unit}'),
+                ("(t.c + 1)", f"INTERVAL (t.c + 1) {unit}"),
+                ("2", f"INTERVAL '2 {unit}'"),
+            ):
+                with self.subTest(unit=unit, amount=amount):
+                    expression = parse_one(
+                        f"SELECT INTERVAL {amount} {unit} FROM t", read="bigquery"
+                    )
+                    self.assertEqual(expression.sql(dialect="e6"), f"SELECT {expected} FROM t")
+
+    def test_unsupported_expression_interval_units_remain_quoted(self):
+        for unit, singular in (
+            ("MICROSECOND", "MICROSECOND"),
+            ("MICROSECONDS", "MICROSECOND"),
+            ("NANOSECOND", "NANOSECOND"),
+        ):
+            for amount, expected in (
+                ("t.c", f"""INTERVAL t."c" '{singular}'"""),
+                ("(t.c + 1)", f"INTERVAL (t.c + 1) '{singular}'"),
+                ("2", f"INTERVAL '2 {singular}'"),
+            ):
+                with self.subTest(unit=unit, amount=amount):
+                    expression = parse_one(
+                        f"SELECT INTERVAL {amount} {unit} FROM t", read="bigquery"
+                    )
+                    self.assertEqual(expression.sql(dialect="e6"), f"SELECT {expected} FROM t")
+
     def test_make_interval_with_qualified_minute_amount(self):
         zero_parts = (
             "INTERVAL '0 YEAR' + INTERVAL '0 MONTH' + INTERVAL '0 WEEK' "

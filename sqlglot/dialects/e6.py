@@ -1697,6 +1697,10 @@ class E6(Dialect):
         NVL2_SUPPORTED = True
         LAST_DAY_SUPPORTS_DATE_PART = False
         INTERVAL_ALLOWS_PLURAL_FORM = False
+        # Match the E6 planner's single-unit qualifiers for dynamic interval amounts.
+        BARE_EXPRESSION_INTERVAL_UNITS = frozenset(
+            ("YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MILLISECOND")
+        )
         NULL_ORDERING_SUPPORTED = True
         SUPPORTS_TABLE_ALIAS_COLUMNS = True
         SUPPORTS_MEDIAN = False
@@ -2100,8 +2104,7 @@ class E6(Dialect):
                 if not self.INTERVAL_ALLOWS_PLURAL_FORM:
                     unit = self.TIME_PART_SINGULARS.get(unit, unit)
 
-                # For literal values, use INTERVAL 'value UNIT' format
-                # The E6 planner expects a bare unit after a nonliteral amount.
+                # For literal values, use INTERVAL 'value UNIT' format.
                 if isinstance(expression.this, exp.Literal):
                     value = expression.this.name
                     interval_str = f"INTERVAL '{value} {unit}'"
@@ -2111,10 +2114,14 @@ class E6(Dialect):
                     if isinstance(value_expr, exp.Column):
                         value_expr.this.set("quoted", True)
                     value_sql = self.sql(value_expr)
-                    # Only an identifier can appear bare here; wrap other expressions.
-                    if not isinstance(value_expr, (exp.Column, exp.Paren)):
-                        value_sql = f"({value_sql})"
-                    interval_str = f"INTERVAL {value_sql} {unit}"
+                    if unit.upper() in self.BARE_EXPRESSION_INTERVAL_UNITS:
+                        # The planner requires parentheses around compound dynamic amounts.
+                        if not isinstance(value_expr, (exp.Column, exp.Paren)):
+                            value_sql = f"({value_sql})"
+                        interval_str = f"INTERVAL {value_sql} {unit}"
+                    else:
+                        # Preserve existing output for units the planner does not yet accept bare.
+                        interval_str = f"INTERVAL {value_sql} '{unit}'"
                 return interval_str
             elif expression.this and not expression.unit:
                 # Handle compound intervals like '5 minutes 30 seconds'
