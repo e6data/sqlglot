@@ -3436,7 +3436,7 @@ class TestE6(Validator):
 
         # Test plural to singular conversion - hours to hour
         self.validate_all(
-            "INTERVAL col1 'hour'",
+            "INTERVAL col1 HOUR",
             read={
                 "databricks": "(col1 || ' hours')::INTERVAL",
             },
@@ -3444,7 +3444,7 @@ class TestE6(Validator):
 
         # Test plural to singular conversion - minutes to minute
         self.validate_all(
-            "INTERVAL col1 'minute'",
+            "INTERVAL col1 MINUTE",
             read={
                 "databricks": "((col1) || ' minutes')::INTERVAL",
             },
@@ -3452,7 +3452,7 @@ class TestE6(Validator):
 
         # Test plural to singular conversion - days to day
         self.validate_all(
-            "INTERVAL (col1 + col2) 'day'",
+            "INTERVAL (col1 + col2) DAY",
             read={
                 "databricks": "((col1 + col2) || ' days')::INTERVAL",
             },
@@ -3460,7 +3460,7 @@ class TestE6(Validator):
 
         # Test plural to singular conversion - seconds to second
         self.validate_all(
-            "INTERVAL (col1 * 2 + col2 / 3) 'second'",
+            "INTERVAL (col1 * 2 + col2 / 3) SECOND",
             read={
                 "databricks": "((col1 * 2 + col2 / 3) || ' seconds')::INTERVAL",
             },
@@ -3468,7 +3468,7 @@ class TestE6(Validator):
 
         # Test plural to singular conversion - weeks to week
         self.validate_all(
-            "INTERVAL (ROUND(col1, 2)) 'week'",
+            "INTERVAL (ROUND(col1, 2)) WEEK",
             read={
                 "databricks": "(ROUND(col1, 2) || ' weeks')::INTERVAL",
             },
@@ -3476,7 +3476,7 @@ class TestE6(Validator):
 
         # Test plural to singular conversion - months to month
         self.validate_all(
-            "INTERVAL col1 'month'",
+            "INTERVAL col1 MONTH",
             read={
                 "databricks": "(col1 || ' months')::INTERVAL",
             },
@@ -3484,7 +3484,7 @@ class TestE6(Validator):
 
         # Test plural to singular conversion - years to year
         self.validate_all(
-            "INTERVAL col1 'year'",
+            "INTERVAL col1 YEAR",
             read={
                 "databricks": "(col1 || ' years')::INTERVAL",
             },
@@ -3492,7 +3492,7 @@ class TestE6(Validator):
 
         # Test singular units remain singular - hour stays hour
         self.validate_all(
-            "INTERVAL col1 'hour'",
+            "INTERVAL col1 HOUR",
             read={
                 "databricks": "(col1 || ' hour')::INTERVAL",
             },
@@ -3500,7 +3500,7 @@ class TestE6(Validator):
 
         # Test singular units remain singular - day stays day
         self.validate_all(
-            "INTERVAL col1 'day'",
+            "INTERVAL col1 DAY",
             read={
                 "databricks": "(col1 || ' day')::INTERVAL",
             },
@@ -3516,7 +3516,7 @@ class TestE6(Validator):
 
         # Test multiple interval expressions with plural conversion
         self.validate_all(
-            "SELECT INTERVAL col1 'hour', INTERVAL col2 'minute'",
+            "SELECT INTERVAL col1 HOUR, INTERVAL col2 MINUTE",
             read={
                 "databricks": "SELECT (col1 || ' hours')::INTERVAL, (col2 || ' minutes')::INTERVAL",
             },
@@ -3524,7 +3524,7 @@ class TestE6(Validator):
 
         # Test in WHERE clause with plural conversion
         self.validate_all(
-            "SELECT * FROM events WHERE duration > INTERVAL col1 'hour'",
+            "SELECT * FROM events WHERE duration > INTERVAL col1 HOUR",
             read={
                 "databricks": "SELECT * FROM events WHERE duration > (col1 || ' hours')::INTERVAL",
             },
@@ -3532,7 +3532,7 @@ class TestE6(Validator):
 
         # Test case insensitive plural conversion - HOURS to hour
         self.validate_all(
-            "INTERVAL col1 'hour'",
+            "INTERVAL col1 HOUR",
             read={
                 "databricks": "(col1 || ' HOURS')::INTERVAL",
             },
@@ -3581,10 +3581,10 @@ class TestE6(Validator):
             },
         )
         self.validate_all(
-            "INTERVAL ('time_col') 'hour'"
+            "INTERVAL ('time_col') HOUR"
             if os.getenv("PRESERVE_DOUBLE_QUOTES_AROUND_IDENTIFIERS_DBR", "false").lower()
             == "false"
-            else "INTERVAL \"time_col\" 'hour'",
+            else 'INTERVAL "time_col" HOUR',
             read={
                 "databricks": "(\"time_col\" || ' hours')::INTERVAL",
             },
@@ -4437,9 +4437,9 @@ class TestE6(Validator):
             },
         )
 
-        # Column references - columns are quoted, units in single quotes
+        # Column references - identifiers are quoted, units are bare
         self.validate_all(
-            """SELECT col + INTERVAL "year" 'YEAR' + INTERVAL "month" 'MONTH' + INTERVAL "week" 'WEEK' + INTERVAL "days" 'DAY' + INTERVAL "hours" 'HOUR' + INTERVAL "mins" 'MINUTE' + INTERVAL "secs" 'SECOND'""",
+            """SELECT col + INTERVAL "year" YEAR + INTERVAL "month" MONTH + INTERVAL "week" WEEK + INTERVAL "days" DAY + INTERVAL "hours" HOUR + INTERVAL "mins" MINUTE + INTERVAL "secs" SECOND""",
             read={
                 "databricks": "SELECT col + make_interval(year, month, week, days, hours, mins, secs)",
             },
@@ -4447,19 +4447,94 @@ class TestE6(Validator):
 
         # INTERVAL with column reference in CTE
         self.validate_all(
-            "WITH cte AS (SELECT id AS UTCOffsetMinutes FROM RANGE(-1440, 1440, 15)) SELECT CURRENT_TIMESTAMP + INTERVAL \"UTCOffsetMinutes\" 'WEEK' FROM cte",
+            'WITH cte AS (SELECT id AS UTCOffsetMinutes FROM RANGE(-1440, 1440, 15)) SELECT CURRENT_TIMESTAMP + INTERVAL "UTCOffsetMinutes" WEEK FROM cte',
             read={
                 "databricks": "with cte as (SELECT id AS UTCOffsetMinutes FROM RANGE(-1440, 1440, 15)) select current_timestamp + interval UTCOffsetMinutes week from cte",
             },
         )
 
-        # Mixed literals and column reference - literals quoted, column with unit in quotes
+        # Mixed literals and column reference - literal syntax is unchanged
         self.validate_all(
-            """SELECT col1 + INTERVAL '1 YEAR' + INTERVAL '2 MONTH' + INTERVAL '3 WEEK' + INTERVAL '4 DAY' + INTERVAL "col" 'HOUR'""",
+            """SELECT col1 + INTERVAL '1 YEAR' + INTERVAL '2 MONTH' + INTERVAL '3 WEEK' + INTERVAL '4 DAY' + INTERVAL "col" HOUR""",
             read={
                 "databricks": "SELECT col1 + make_interval(1, 2, 3, 4, col)",
             },
         )
+
+    def test_expression_interval_units(self):
+        # Cover the qualifiers accepted for dynamic interval amounts by the E6 planner.
+        units = (
+            "YEAR",
+            "QUARTER",
+            "MONTH",
+            "WEEK",
+            "DAY",
+            "HOUR",
+            "MINUTE",
+            "SECOND",
+            "MILLISECOND",
+        )
+        for unit in units:
+            for amount, expected in (
+                ("t.c", f'INTERVAL t."c" {unit}'),
+                ("(t.c + 1)", f"INTERVAL (t.c + 1) {unit}"),
+                ("2", f"INTERVAL '2 {unit}'"),
+            ):
+                with self.subTest(unit=unit, amount=amount):
+                    expression = parse_one(
+                        f"SELECT INTERVAL {amount} {unit} FROM t", read="bigquery"
+                    )
+                    self.assertEqual(expression.sql(dialect="e6"), f"SELECT {expected} FROM t")
+
+    def test_expression_interval_plural_and_cast_units(self):
+        for sql, expected in (
+            ("INTERVAL t.c MILLISECONDS", 'INTERVAL t."c" MILLISECOND'),
+            ("INTERVAL '2' MILLISECONDS", "INTERVAL '2 MILLISECOND'"),
+            ("(t.c || ' milliseconds')::INTERVAL", "INTERVAL t.c MILLISECOND"),
+            ("(t.c || ' quarters')::INTERVAL", "INTERVAL t.c QUARTER"),
+            ("((t.c + 1) || ' weeks')::INTERVAL", "INTERVAL (t.c + 1) WEEK"),
+            ("(t.c || ' microseconds')::INTERVAL", "INTERVAL t.c 'microsecond'"),
+        ):
+            with self.subTest(sql=sql):
+                expression = parse_one(f"SELECT {sql} FROM t", read="databricks")
+                self.assertEqual(expression.sql(dialect="e6"), f"SELECT {expected} FROM t")
+
+    def test_unsupported_expression_interval_units_remain_quoted(self):
+        for unit, singular in (
+            ("MICROSECOND", "MICROSECOND"),
+            ("MICROSECONDS", "MICROSECOND"),
+            ("NANOSECOND", "NANOSECOND"),
+        ):
+            for amount, expected in (
+                ("t.c", f"""INTERVAL t."c" '{singular}'"""),
+                ("(t.c + 1)", f"INTERVAL (t.c + 1) '{singular}'"),
+                ("2", f"INTERVAL '2 {singular}'"),
+            ):
+                with self.subTest(unit=unit, amount=amount):
+                    expression = parse_one(
+                        f"SELECT INTERVAL {amount} {unit} FROM t", read="bigquery"
+                    )
+                    self.assertEqual(expression.sql(dialect="e6"), f"SELECT {expected} FROM t")
+
+    def test_make_interval_with_qualified_minute_amount(self):
+        zero_parts = (
+            "INTERVAL '0 YEAR' + INTERVAL '0 MONTH' + INTERVAL '0 WEEK' "
+            "+ INTERVAL '0 DAY' + INTERVAL '0 HOUR'"
+        )
+        for source_amount, target_amount in (
+            ("UO.utcOffsetMinutes", 'UO."utcOffsetMinutes"'),
+            ("UO.utcOffsetMinutes + 1", "(UO.utcOffsetMinutes + 1)"),
+            ("(UO.utcOffsetMinutes + 1)", "(UO.utcOffsetMinutes + 1)"),
+        ):
+            with self.subTest(amount=source_amount):
+                self.validate_all(
+                    f"SELECT {zero_parts} + INTERVAL {target_amount} MINUTE FROM offsets AS UO",
+                    read={
+                        "databricks": (
+                            f"SELECT make_interval(0, 0, 0, 0, 0, {source_amount}) FROM offsets AS UO"
+                        ),
+                    },
+                )
 
     def test_snowflake_flatten_passthrough(self):
         """Snowflake TABLE(FLATTEN(...)) is passed through unchanged for the E6 planner."""
