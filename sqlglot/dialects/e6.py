@@ -29,6 +29,16 @@ from typing import Any, Optional
 # it with from_dialect="databricks" so its args/semantics are Databricks-correct.
 HYBRID_MULTIDIALECT = os.getenv("HYBRID_MULTIDIALECT", "false").lower() == "true"
 
+# Databricks functions Postgres doesn't know whose second argument is a date format, and the
+# pattern letters and punctuation such a format is made of
+DATABRICKS_DATE_FORMAT_FUNCS = {
+    "DATE_FORMAT",
+    "FROM_UNIXTIME",
+    "TO_UNIX_TIMESTAMP",
+    "UNIX_TIMESTAMP",
+}
+DATABRICKS_FORMAT_CHARS = set("GyMLdQqEDFaHhKkmsSVzOXxZTuwW '-/:.,[]")
+
 # Every byte except the ones E6 indent's in-quote tracking looks at (", ` and newline).
 _NOT_QUOTE_OR_NEWLINE = bytes(b for b in range(256) if b not in b'"`\n')
 
@@ -456,10 +466,10 @@ def make_interval_sql(self: E6.Generator, expression: exp.MakeInterval) -> str:
     Convert MakeInterval to E6 format using exp.Interval objects.
 
     Handles:
-    - make_interval(100, 11) -> INTERVAL 100 YEAR + INTERVAL 11 MONTH
+    - make_interval(100, 11) -> INTERVAL '100 YEAR' + INTERVAL '11 MONTH'
     - make_interval(100, null) -> NULL (any null arg returns NULL)
     - make_interval() -> INTERVAL 0 SECOND
-    - make_interval(1,2,3,4,col) -> INTERVAL 1 YEAR + ... + INTERVAL "col" 'HOUR'
+    - make_interval(1,2,3,4,col) -> INTERVAL '1 YEAR' + ... + INTERVAL "col" HOUR
     """
     unit_order = [
         ("year", "YEAR"),
@@ -1697,6 +1707,14 @@ class E6(Dialect):
         NVL2_SUPPORTED = True
         LAST_DAY_SUPPORTS_DATE_PART = False
         INTERVAL_ALLOWS_PLURAL_FORM = False
+        TIME_PART_SINGULARS = {
+            **generator.Generator.TIME_PART_SINGULARS,
+            "MILLISECONDS": "MILLISECOND",
+        }
+        # Match the E6 planner's single-unit qualifiers for dynamic interval amounts.
+        BARE_EXPRESSION_INTERVAL_UNITS = frozenset(
+            ("YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MILLISECOND")
+        )
         NULL_ORDERING_SUPPORTED = True
         SUPPORTS_TABLE_ALIAS_COLUMNS = True
         SUPPORTS_MEDIAN = False
@@ -2002,6 +2020,11 @@ class E6(Dialect):
             return rename_func(func_name)(self, expression)
 
         def in_sql(self, expression: exp.In) -> str:
+            # Databricks x IN ("a", "b"): Postgres reads the "..." values as columns.
+            for value in list(expression.expressions):
+                if self._is_bare_quoted_column(value):
+                    value.replace(exp.Literal.string(value.name))
+
             expressions = expression.expressions
             if len(expressions) != 1:
                 return super().in_sql(expression)
@@ -2049,7 +2072,7 @@ class E6(Dialect):
             >>> expr = exp.Interval(this=exp.Literal(5), unit=exp.Literal('DAY'))
             >>> generator = Generator()
             >>> generator.interval_sql(expr)
-            'INTERVAL 5 DAY'
+            "INTERVAL '5 DAY'"
             """
             # TODO:: Ask Adithya, how he has guessed about this `.this` & `.unit`
             # While you debug anything, you can see the tree like structures there and see what are our candidates to fetch and do manipulations
@@ -2100,8 +2123,7 @@ class E6(Dialect):
                 if not self.INTERVAL_ALLOWS_PLURAL_FORM:
                     unit = self.TIME_PART_SINGULARS.get(unit, unit)
 
-                # For literal values, use INTERVAL 'value UNIT' format
-                # For non-literals (columns, expressions), use INTERVAL expr 'UNIT' format
+                # For literal values, use INTERVAL 'value UNIT' format.
                 if isinstance(expression.this, exp.Literal):
                     value = expression.this.name
                     interval_str = f"INTERVAL '{value} {unit}'"
@@ -2111,7 +2133,14 @@ class E6(Dialect):
                     if isinstance(value_expr, exp.Column):
                         value_expr.this.set("quoted", True)
                     value_sql = self.sql(value_expr)
-                    interval_str = f"INTERVAL {value_sql} '{unit}'"
+                    if unit.upper() in self.BARE_EXPRESSION_INTERVAL_UNITS:
+                        # The planner requires parentheses around compound dynamic amounts.
+                        if not isinstance(value_expr, (exp.Column, exp.Paren)):
+                            value_sql = f"({value_sql})"
+                        interval_str = f"INTERVAL {value_sql} {unit}"
+                    else:
+                        # Preserve existing output for units the planner does not yet accept bare.
+                        interval_str = f"INTERVAL {value_sql} '{unit}'"
                 return interval_str
             elif expression.this and not expression.unit:
                 # Handle compound intervals like '5 minutes 30 seconds'
@@ -2677,6 +2706,16 @@ class E6(Dialect):
                     expression.set("this", exp.Sum(this=this))
             return super().window_sql(expression)
 
+        def _is_bare_quoted_column(self, node: exp.Expression) -> bool:
+            # A "..." the Postgres path reads as a column but Databricks reads as a string
+            return (
+                self.from_dialect == "postgres"
+                and not HYBRID_MULTIDIALECT
+                and isinstance(node, exp.Column)
+                and bool(node.this.args.get("quoted"))
+                and not node.table
+            )
+
         def anonymous_sql(self, expression: exp.Anonymous) -> str:
             # Map the function names that need to be rewritten with same order of arguments
             function_mapping_normal = {"REGEXP_INSTR": "INSTR"}
@@ -2697,16 +2736,14 @@ class E6(Dialect):
                 return self.sql(expression.expressions[0])
 
             # Databricks fn(x, "yyyy-MM-dd"): Postgres reads the "..." date format as a column.
-            if self.from_dialect == "postgres":
-                for arg in list(expression.expressions):
-                    if (
-                        isinstance(arg, exp.Column)
-                        and arg.this.args.get("quoted")
-                        and not arg.table
-                        and len(arg.name) > 3
-                        and set(arg.name) <= set("yMdHhmsST '-/:.,")
-                    ):
-                        arg.replace(exp.Literal.string(arg.name))
+            if function_name.upper() in DATABRICKS_DATE_FORMAT_FUNCS:
+                fmt = seq_get(expression.expressions, 1)
+                if (
+                    fmt
+                    and self._is_bare_quoted_column(fmt)
+                    and set(fmt.name) <= DATABRICKS_FORMAT_CHARS
+                ):
+                    fmt.replace(exp.Literal.string(fmt.name))
 
             if function_name.upper() in function_mapping_normal:
                 # Check if the function name needs to be mapped to a different one
@@ -3498,6 +3535,8 @@ class E6(Dialect):
 
                 unit_literal = exp.Literal.string(unit_str)
                 unit_sql = self.sql(unit_literal)
+                if unit_str.upper() in self.BARE_EXPRESSION_INTERVAL_UNITS:
+                    unit_sql = unit_str.upper()
 
                 return f"INTERVAL {left_sql} {unit_sql}"
 
