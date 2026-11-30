@@ -2696,6 +2696,12 @@ class E6(Dialect):
             ):
                 return self.sql(expression.expressions[0])
 
+            # Databricks from_unixtime(x, "yyyy-MM-dd"): Postgres reads the "..." format as a column.
+            if self.from_dialect == "postgres" and function_name.upper() == "FROM_UNIXTIME":
+                fmt = seq_get(expression.expressions, 1)
+                if isinstance(fmt, exp.Column) and fmt.this.args.get("quoted") and not fmt.table:
+                    fmt.replace(exp.Literal.string(fmt.name))
+
             if function_name.upper() in function_mapping_normal:
                 # Check if the function name needs to be mapped to a different one
                 mapped_function = function_mapping_normal.get(function_name.upper(), function_name)

@@ -5066,6 +5066,22 @@ FROM dual"""
             transpile("SELECT 10 * 5 - 3"),
         )
 
+    def test_postgres_from_unixtime_double_quoted_format(self):
+        # Databricks from_unixtime(x, "fmt") read as Postgres: the format is a string, not a column
+        for query, expected in {
+            'SELECT FROM_UNIXTIME(x, "yyyy-MM-dd")': "SELECT FROM_UNIXTIME(x, 'yyyy-MM-dd')",
+            'SELECT FROM_UNIXTIME(x, "f") AS "d", "c" FROM "t"': (
+                'SELECT FROM_UNIXTIME(x, \'f\') AS "d", "c" FROM "t"'
+            ),
+            'SELECT FROM_UNIXTIME("x")': 'SELECT FROM_UNIXTIME("x")',
+            "SELECT FROM_UNIXTIME(x, f)": "SELECT FROM_UNIXTIME(x, f)",
+            'SELECT FROM_UNIXTIME(x, t."f") FROM t': 'SELECT FROM_UNIXTIME(x, t."f") FROM t',
+            'SELECT MAX("d"), MY_UDF(x, "d") FROM t': 'SELECT MAX("d"), MY_UDF(x, "d") FROM t',
+        }.items():
+            with self.subTest(query=query):
+                tree = parse_one(query, read="postgres")
+                self.assertEqual(tree.sql("e6", from_dialect="postgres"), expected)
+
     def test_postgres_date_addition_to_date_add(self):
         """Test that Postgres DATE + integer/interval is transpiled to DATE_ADD in E6.
 
