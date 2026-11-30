@@ -5066,21 +5066,35 @@ FROM dual"""
             transpile("SELECT 10 * 5 - 3"),
         )
 
-    def test_postgres_from_unixtime_double_quoted_format(self):
-        # Databricks from_unixtime(x, "fmt") read as Postgres: the format is a string, not a column
+    def test_postgres_double_quoted_date_format(self):
+        # A Databricks "yyyy-MM-dd" argument read as Postgres is a date format, not a column
         for query, expected in {
             'SELECT FROM_UNIXTIME(x, "yyyy-MM-dd")': "SELECT FROM_UNIXTIME(x, 'yyyy-MM-dd')",
-            'SELECT FROM_UNIXTIME(x, "f") AS "d", "c" FROM "t"': (
-                'SELECT FROM_UNIXTIME(x, \'f\') AS "d", "c" FROM "t"'
+            'SELECT FROM_UNIXTIME(x, "yyyyMMdd") AS "d", "c" FROM "t"': (
+                'SELECT FROM_UNIXTIME(x, \'yyyyMMdd\') AS "d", "c" FROM "t"'
             ),
-            'SELECT FROM_UNIXTIME("x")': 'SELECT FROM_UNIXTIME("x")',
-            "SELECT FROM_UNIXTIME(x, f)": "SELECT FROM_UNIXTIME(x, f)",
-            'SELECT FROM_UNIXTIME(x, t."f") FROM t': 'SELECT FROM_UNIXTIME(x, t."f") FROM t',
-            'SELECT MAX("d"), MY_UDF(x, "d") FROM t': 'SELECT MAX("d"), MY_UDF(x, "d") FROM t',
+            'SELECT DATE_FORMAT(x, "dd/MM/yyyy")': "SELECT DATE_FORMAT(x, 'dd/MM/yyyy')",
+            'SELECT UNIX_TIMESTAMP(x, "yyyy-MM-dd HH:mm:ss")': (
+                "SELECT UNIX_TIMESTAMP(x, 'yyyy-MM-dd HH:mm:ss')"
+            ),
         }.items():
             with self.subTest(query=query):
                 tree = parse_one(query, read="postgres")
                 self.assertEqual(tree.sql("e6", from_dialect="postgres"), expected)
+
+        # real columns
+        for query in (
+            'SELECT FROM_UNIXTIME("ts", "fmt")',
+            'SELECT FORMAT_NUMBER("Sales_by_week_Curr_data", 2)',
+            "SELECT JSON_VALUE(\"eventpayload\", '$.a')",
+            'SELECT MY_UDF("d", "MM", "day", "address")',
+            "SELECT MY_UDF(x, yyyy)",
+            'SELECT MY_UDF(t."yyyy-MM-dd") FROM t',
+            'SELECT MAX("sub_updated_dt")',
+        ):
+            with self.subTest(query=query):
+                tree = parse_one(query, read="postgres")
+                self.assertEqual(tree.sql("e6", from_dialect="postgres"), query)
 
     def test_postgres_date_addition_to_date_add(self):
         """Test that Postgres DATE + integer/interval is transpiled to DATE_ADD in E6.
