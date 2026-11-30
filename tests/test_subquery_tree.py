@@ -317,6 +317,59 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
             r"""SELECT "q"."a" AS "a" FROM (SELECT * FROM t WHERE "name" = 'O\'Brien') AS "q\"""",
         )
 
+    def test_databricks_date_format_string(self):
+        # fn(x, "yyyy-MM-dd") is valid Postgres, but the format makes the region Databricks;
+        # double-quoted names keep it Postgres.
+        from apis.utils import subquery_tree
+
+        fmt = 'SELECT FROM_UNIXTIME(x, "yyyy-MM-dd") AS d FROM t'
+        for function in ("FROM_UNIXTIME", "DATE_FORMAT", "UNIX_TIMESTAMP", "to_unix_timestamp"):
+            query = fmt.replace("FROM_UNIXTIME", function)
+            self.assertEqual(subquery_tree.parse_region(query)[0], "databricks")
+        self.assertEqual(subquery_tree.parse_region(fmt, inner_dialect="snowflake")[0], "postgres")
+        with mock.patch.object(subquery_tree.e6, "HYBRID_MULTIDIALECT", True):
+            self.assertEqual(subquery_tree.parse_region(fmt)[0], "postgres")
+        for query in (
+            'SELECT h."s".id FROM h."s" JOIN (SELECT MAX("d") AS d FROM h."s") m ON m.d = h."s".d',
+            'SELECT FROM_UNIXTIME(t."x", "f") FROM t',
+            'SELECT FROM_UNIXTIME("x", "f") FROM "t"',
+            'SELECT FROM_UNIXTIME("x", "f") AS "d" FROM t',
+            'SELECT FROM_UNIXTIME("x") FROM t',
+            'SELECT ATAN2("a", "b") FROM t',
+            'SELECT my_udf("a", "b") FROM t',
+            'SELECT TRUNC("a") FROM t',
+            "SELECT TO_CHAR(\"a\", 'x') FROM t",
+            'SELECT COUNT("1p_perm_flag") FROM t',
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(subquery_tree.parse_region(query)[0], "postgres")
+
+    def test_databricks_date_format_string_end_to_end(self):
+        from fastapi.testclient import TestClient
+
+        import converter_api
+
+        for flag, multidialect in (("SUBQUERY_TREE_MULTIDIALECT", True), ("SUBQUERY_TREE", False)):
+            with (
+                self.subTest(flag=flag),
+                mock.patch.dict("os.environ", {"E6_EXECUTOR_TYPE": "native"}),
+                mock.patch.object(converter_api, flag, True),
+            ):
+                response = TestClient(converter_api.app).post(
+                    "/convert-query",
+                    data={
+                        "query": 'SELECT FROM_UNIXTIME(x, "yyyy-MM-dd") AS d FROM t',
+                        "from_sql": "postgres" if multidialect else "databricks",
+                        "feature_flags": json.dumps(
+                            {"PRETTY_PRINT": False, "MULTIDIALECT": multidialect}
+                        ),
+                    },
+                )
+                self.assertEqual(
+                    response.json().get("converted_query"),
+                    "SELECT FORMAT_TIMESTAMP(FROM_UNIXTIME(x), 'y-MM-dd') AS d FROM t",
+                )
+
     def test_inner_dialect_matches_split_path(self):
         # A region that fails the Postgres parse is read as INNER_DIALECT, as in split_pg_outer.
         from fastapi.testclient import TestClient

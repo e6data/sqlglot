@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError, TokenError
+from sqlglot.dialects import e6
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.tokens import Token, Tokenizer
 
@@ -28,6 +29,10 @@ from apis.utils.multidialect import MARKER, PLACEHOLDER, _splice
 from apis.utils.region_tokens import RegionTokens, NATIVE_TOKEN_REUSE
 
 logger = logging.getLogger(__name__)
+
+
+# Spark functions unknown to Postgres whose second argument is a date format
+_DATE_FORMAT_FUNCS = {"DATE_FORMAT", "FROM_UNIXTIME", "TO_UNIX_TIMESTAMP", "UNIX_TIMESTAMP"}
 
 
 class _BackslashTokenizer(Tokenizer):
@@ -105,7 +110,8 @@ def reproduce(node: SQNode) -> str:
 def parse_region(
     region: str, tokens=None, inner_dialect: str = "databricks"
 ) -> tuple[str, exp.Expression]:
-    """A region is Postgres unless it fails to parse as Postgres, then ``inner_dialect``.
+    """A region is Postgres unless it fails to parse as Postgres or holds a Databricks "..." date
+    format, then ``inner_dialect``.
     Returns ``(dialect, tree)`` so the deciding parse is the one that gets transpiled
     (the region is never parsed twice)."""
     _t = time.perf_counter()
@@ -118,6 +124,23 @@ def parse_region(
             if parsed is None:
                 raise ParseError(f"No expression was parsed from '{region}'")
             tree = parsed
+        # Spark's fn(x, "yyyy-MM-dd") is valid Postgres too, but there "..." is a string. Spark
+        # doesn't quote names with "...", so a quoted alias, table or t."x" keeps it Postgres
+        # (and ends the walk: BI queries quote a name right away).
+        if inner_dialect == "databricks" and '"' in region and not e6.HYBRID_MULTIDIALECT:
+            is_format = False
+            for column in (i.parent for i in tree.find_all(exp.Identifier) if i.quoted):
+                if not isinstance(column, exp.Column) or column.table:
+                    break
+                function = column.parent
+                is_format |= (
+                    isinstance(function, exp.Anonymous)
+                    and function.name.upper() in _DATE_FORMAT_FUNCS
+                    and column.index == 1
+                )
+            else:
+                if is_format:
+                    raise ParseError("Databricks date format string")
         dialect = "postgres"
     except (ParseError, TokenError):
         dialect, tree = (
