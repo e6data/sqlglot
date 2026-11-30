@@ -1697,6 +1697,10 @@ class E6(Dialect):
         NVL2_SUPPORTED = True
         LAST_DAY_SUPPORTS_DATE_PART = False
         INTERVAL_ALLOWS_PLURAL_FORM = False
+        TIME_PART_SINGULARS = {
+            **generator.Generator.TIME_PART_SINGULARS,
+            "MILLISECONDS": "MILLISECOND",
+        }
         # Match the E6 planner's single-unit qualifiers for dynamic interval amounts.
         BARE_EXPRESSION_INTERVAL_UNITS = frozenset(
             ("YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MILLISECOND")
@@ -3496,6 +3500,8 @@ class E6(Dialect):
 
                 unit_literal = exp.Literal.string(unit_str)
                 unit_sql = self.sql(unit_literal)
+                if unit_str.upper() in self.BARE_EXPRESSION_INTERVAL_UNITS:
+                    unit_sql = unit_str.upper()
 
                 return f"INTERVAL {left_sql} {unit_sql}"
 
