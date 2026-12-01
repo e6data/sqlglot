@@ -5141,44 +5141,34 @@ FROM dual"""
             transpile("SELECT 10 * 5 - 3"),
         )
 
-    def test_postgres_double_quoted_databricks_strings(self):
-        # Databricks "..." strings read as Postgres: a date function's format and IN values
-        from sqlglot.dialects import e6
+    def test_postgres_databricks_double_quoted_format(self):
         from unittest import mock
 
-        def to_e6(query):
-            return parse_one(query, read="postgres").sql("e6", from_dialect="postgres")
-
-        for query in (
-            'SELECT FROM_UNIXTIME(x, "yyyy-MM-dd") AS "d", "c" FROM "t"',
-            'SELECT DATE_FORMAT(x, "EEEE")',
-            'SELECT DATE_FORMAT(x, "MM")',
-            'SELECT DATE_FORMAT(x, "hh:mm a")',
-            'SELECT UNIX_TIMESTAMP(x, "yyyy")',
-            'SELECT TO_UNIX_TIMESTAMP(x, "dd/MM/yyyy")',
-            'SELECT * FROM t WHERE x IN ("nyt-audio", "Robot Mobile")',
-            "SELECT * FROM t WHERE NOT x IN (\"audio\", 'both')",
-        ):
-            with self.subTest(query=query):
-                value = query[query.index(', "' if "IN (" not in query else '("') :].split('"')[1]
-                self.assertIn(f"'{value}'", to_e6(query))
-                with mock.patch.object(e6, "HYBRID_MULTIDIALECT", True):
-                    self.assertIn(f'"{value}"', to_e6(query))
-
-        # real columns
-        for query in (
-            'SELECT FROM_UNIXTIME("ts", "fmt")',
-            'SELECT DATE_FORMAT(ts, "date_fmt")',
-            'SELECT FORMAT_NUMBER("Sales_by_week_Curr_data", 2)',
-            'SELECT MY_UDF("yyyy", "MM", "yyyy-MM-dd")',
-            'SELECT DATE_FORMAT(x, t."MM") FROM t',
-            'SELECT * FROM t WHERE "a" IN (1, 2)',
-            'SELECT * FROM t WHERE x IN (t."col")',
-            'SELECT * FROM t WHERE "a" IN (SELECT "b" FROM u)',
-            'SELECT MAX("sub_updated_dt")',
-        ):
-            with self.subTest(query=query):
-                self.assertEqual(to_e6(query), query)
+        # Databricks fn(x, "yyyy-MM-dd") read as Postgres: the "..." is a format, not a column
+        for query, expected in {
+            'FROM_UNIXTIME(x, "yyyy-MM-dd")': "FORMAT_TIMESTAMP(FROM_UNIXTIME(x), 'y-MM-dd')",
+            'DATE_FORMAT("created_at", "hh:mm a")': (
+                "DATE_FORMAT(CAST(\"created_at\" AS TIMESTAMP), 'hh:mm a')"
+            ),
+            'UNIX_TIMESTAMP(x, "yyyy-MM-dd")': "TO_UNIX_TIMESTAMP(x, 'yyyy-MM-dd')",
+            'TO_UNIX_TIMESTAMP(x, "dd/MM/yyyy")': "TO_UNIX_TIMESTAMP(x, 'dd/MM/yyyy')",
+            # unchanged
+            "FROM_UNIXTIME(x, 'yyyy-MM-dd')": "FROM_UNIXTIME(x, 'yyyy-MM-dd')",
+            "FROM_UNIXTIME(x, fmt)": "FROM_UNIXTIME(x, fmt)",
+            'FROM_UNIXTIME("ts")': 'FROM_UNIXTIME("ts")',
+            "DATE_FORMAT(\"created_at\", 'yyyy')": "DATE_FORMAT(\"created_at\", 'yyyy')",
+            'DATE_FORMAT(x, t."f")': 'DATE_FORMAT(x, t."f")',
+            's.from_unixtime("t", "f")': 's.from_unixtime("t", "f")',
+            'TRY_DIVIDE("sales", "qty")': 'TRY_DIVIDE("sales", "qty")',
+            'MAX("sub_updated_dt")': 'MAX("sub_updated_dt")',
+        }.items():
+            with self.subTest(query=query), mock.patch.dict(
+                os.environ, {"E6_EXECUTOR_TYPE": "native"}
+            ):
+                tree = parse_one(f"SELECT {query} FROM t", read="postgres")
+                self.assertEqual(
+                    tree.sql("e6", from_dialect="postgres"), f"SELECT {expected} FROM t"
+                )
 
     def test_postgres_date_addition_to_date_add(self):
         """Test that Postgres DATE + integer/interval is transpiled to DATE_ADD in E6.

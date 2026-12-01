@@ -29,15 +29,8 @@ from typing import Any, Optional
 # it with from_dialect="databricks" so its args/semantics are Databricks-correct.
 HYBRID_MULTIDIALECT = os.getenv("HYBRID_MULTIDIALECT", "false").lower() == "true"
 
-# Databricks functions Postgres doesn't know whose second argument is a date format, and the
-# pattern letters and punctuation such a format is made of
-DATABRICKS_DATE_FORMAT_FUNCS = {
-    "DATE_FORMAT",
-    "FROM_UNIXTIME",
-    "TO_UNIX_TIMESTAMP",
-    "UNIX_TIMESTAMP",
-}
-DATABRICKS_FORMAT_CHARS = set("GyMLdQqEDFaHhKkmsSVzOXxZTuwW '-/:.,[]")
+# Databricks functions unknown to Postgres whose second argument is a date format
+DATABRICKS_FORMAT_FUNCS = {"DATE_FORMAT", "FROM_UNIXTIME", "TO_UNIX_TIMESTAMP", "UNIX_TIMESTAMP"}
 
 # Every byte except the ones E6 indent's in-quote tracking looks at (", ` and newline).
 _NOT_QUOTE_OR_NEWLINE = bytes(b for b in range(256) if b not in b'"`\n')
@@ -2020,11 +2013,6 @@ class E6(Dialect):
             return rename_func(func_name)(self, expression)
 
         def in_sql(self, expression: exp.In) -> str:
-            # Databricks x IN ("a", "b"): Postgres reads the "..." values as columns.
-            for value in list(expression.expressions):
-                if self._is_bare_quoted_column(value):
-                    value.replace(exp.Literal.string(value.name))
-
             expressions = expression.expressions
             if len(expressions) != 1:
                 return super().in_sql(expression)
@@ -2706,16 +2694,6 @@ class E6(Dialect):
                     expression.set("this", exp.Sum(this=this))
             return super().window_sql(expression)
 
-        def _is_bare_quoted_column(self, node: exp.Expression) -> bool:
-            # A "..." the Postgres path reads as a column but Databricks reads as a string
-            return (
-                self.from_dialect == "postgres"
-                and not HYBRID_MULTIDIALECT
-                and isinstance(node, exp.Column)
-                and bool(node.this.args.get("quoted"))
-                and not node.table
-            )
-
         def anonymous_sql(self, expression: exp.Anonymous) -> str:
             # Map the function names that need to be rewritten with same order of arguments
             function_mapping_normal = {"REGEXP_INSTR": "INSTR"}
@@ -2735,15 +2713,18 @@ class E6(Dialect):
             ):
                 return self.sql(expression.expressions[0])
 
-            # Databricks fn(x, "yyyy-MM-dd"): Postgres reads the "..." date format as a column.
-            if function_name.upper() in DATABRICKS_DATE_FORMAT_FUNCS:
+            # Databricks fn(x, "yyyy-MM-dd"): Postgres reads the "..." format as a column, so rebuild
+            # the function as Databricks.
+            if (
+                self.from_dialect == "postgres"
+                and not is_qualified
+                and function_name.upper() in DATABRICKS_FORMAT_FUNCS
+            ):
                 fmt = seq_get(expression.expressions, 1)
-                if (
-                    fmt
-                    and self._is_bare_quoted_column(fmt)
-                    and set(fmt.name) <= DATABRICKS_FORMAT_CHARS
-                ):
+                if isinstance(fmt, exp.Column) and fmt.this.args.get("quoted") and not fmt.table:
                     fmt.replace(exp.Literal.string(fmt.name))
+                    args = expression.expressions[:2]
+                    return self.sql(exp.func(function_name, *args, dialect="databricks"))
 
             if function_name.upper() in function_mapping_normal:
                 # Check if the function name needs to be mapped to a different one
