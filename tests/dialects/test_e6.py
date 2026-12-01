@@ -3653,6 +3653,8 @@ class TestE6(Validator):
                 'SELECT s.max("x") FROM t': "SELECT s.max('x') FROM t",
                 'SELECT max(LOWER("x")) FROM t': "SELECT MAX(LOWER('x')) FROM t",
                 'SELECT CONCAT("x") FROM t': "SELECT CONCAT('x') FROM t",
+                'SELECT COALESCE(max, "x") FROM t': "SELECT COALESCE(max, 'x') FROM t",
+                'SELECT MAX("x", "y") FROM t': "SELECT GREATEST('x', 'y') FROM t",
                 'SELECT * FROM t WHERE y IN ("x")': "SELECT * FROM t WHERE y IN ('x')",
                 'max("x")': 'MAX("x")',
             }.items():

@@ -289,7 +289,6 @@ class Databricks(Spark):
             if (
                 DBR_DOUBLE_QUOTED_IDENTIFIERS
                 and cur
-                and cur.token_type == TokenType.STRING
                 and self.sql[cur.start : cur.start + 1] == '"'
                 and self._prev
                 and self._prev.token_type == TokenType.L_PAREN
