@@ -27,8 +27,9 @@ from sqlglot.optimizer.annotate_types import TypeAnnotator
 #
 #   * DBR_DOUBLE_QUOTED_IDENTIFIERS (this flag) -- the SAFE, tree-level path. Turns on
 #     ``STRING_ALIASES`` so a ``"..."`` in an alias slot (``expr "Date"``) parses as a
-#     quoted identifier instead of a string. It never touches a ``"..."`` where a string
-#     literal is legal, so genuine strings are preserved. Qualifier chains such as
+#     quoted identifier instead of a string. It also reads the lone argument of AVG,
+#     MAX, MIN and SUM as a column (``MAX("x")``). Any other ``"..."`` where a string
+#     literal is legal is left alone, so genuine strings are preserved. Qualifier chains such as
 #     ``"a"."b"`` are already emitted as identifiers by the e6 generator (unflagged).
 #
 #   * PRESERVE_DOUBLE_QUOTES_AROUND_IDENTIFIERS_DBR (see the Tokenizer) -- the aggressive
@@ -281,6 +282,26 @@ class Databricks(Spark):
             TokenType.MOD: exp.Mod,
         }
 
+        def _parse_lambda(self, alias: bool = False) -> t.Optional[exp.Expression]:
+            # DBR_DOUBLE_QUOTED_IDENTIFIERS: the max of a constant string is meaningless, so the
+            # lone "..." argument of an (unqualified) aggregate is a column: MAX("x").
+            cur = self._curr
+            if (
+                DBR_DOUBLE_QUOTED_IDENTIFIERS
+                and cur
+                and self.sql[cur.start : cur.start + 1] == '"'
+                and self._prev
+                and self._prev.token_type == TokenType.L_PAREN
+                and self._next
+                and self._next.token_type == TokenType.R_PAREN
+                and self._tokens[self._index - 2].text.upper() in ("AVG", "MAX", "MIN", "SUM")
+                and (self._index < 3 or self._tokens[self._index - 3].token_type != TokenType.DOT)
+            ):
+                self._advance()
+                this = exp.to_identifier(cur.text, quoted=True)
+                return self.expression(exp.Column, this=this)
+            return super()._parse_lambda(alias)
+
         def _parse_primary(self) -> t.Optional[exp.Expression]:
             """
             Override of the base parser's _parse_primary to handle consecutive
@@ -320,8 +341,8 @@ class Databricks(Spark):
             # qualifier, where a string literal is grammatically impossible, so build it
             # as a quoted identifier. ``self.sql[start] == '"'`` distinguishes a
             # double-quoted token from a single-quoted one after the tokenizer erased the
-            # quotes. Any ``"..."`` NOT next to a ``.`` is left untouched, so a genuine
-            # ``"..."`` string literal is never misread as a column.
+            # quotes. Any other ``"..."`` is left untouched (except an aggregate's argument,
+            # see _parse_lambda), so a genuine string literal is never misread as a column.
             cur = self._curr
             if (
                 DBR_DOUBLE_QUOTED_IDENTIFIERS
