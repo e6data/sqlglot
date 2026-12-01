@@ -3624,6 +3624,44 @@ class TestE6(Validator):
             read={"databricks": 'SELECT a.b FROM x JOIN y ON x.id = y."session"'},
         )
 
+    def test_dbr_double_quoted_aggregate_argument(self):
+        # DBR_DOUBLE_QUOTED_IDENTIFIERS: the lone "..." argument of AVG/MAX/MIN/SUM is a column
+        from unittest import mock
+
+        from sqlglot.dialects import databricks
+
+        def to_e6(query):
+            return parse_one(query, read="databricks").sql("e6", from_dialect="databricks")
+
+        query = (
+            'SELECT c.s."h".id FROM c.s."h" JOIN (SELECT id, MAX("u") AS u FROM c.s."h" GROUP BY id)'
+            ' AS agg ON agg.u = c.s."h".u'
+        )
+        with mock.patch.object(databricks, "DBR_DOUBLE_QUOTED_IDENTIFIERS", True):
+            self.assertEqual(to_e6(query), query)
+            for function in ("AVG", "MAX", "MIN", "SUM"):
+                with self.subTest(function=function):
+                    sql = f'SELECT {function}("x") FROM t'
+                    self.assertEqual(to_e6(sql), sql)
+            for sql, expected in {
+                'SELECT max("x" /* c */) FROM t': 'SELECT MAX("x" /* c */) FROM t',
+                'SELECT max("x") OVER (PARTITION BY a) FROM t': (
+                    'SELECT MAX("x") OVER (PARTITION BY a) FROM t'
+                ),
+                # still strings
+                "SELECT max('x') FROM t": "SELECT MAX('x') FROM t",
+                'SELECT s.max("x") FROM t': "SELECT s.max('x') FROM t",
+                'SELECT max(LOWER("x")) FROM t': "SELECT MAX(LOWER('x')) FROM t",
+                'SELECT CONCAT("x") FROM t': "SELECT CONCAT('x') FROM t",
+                'SELECT * FROM t WHERE y IN ("x")': "SELECT * FROM t WHERE y IN ('x')",
+                'max("x")': 'MAX("x")',
+            }.items():
+                with self.subTest(sql=sql):
+                    self.assertEqual(to_e6(sql), expected)
+
+        with mock.patch.object(databricks, "DBR_DOUBLE_QUOTED_IDENTIFIERS", False):
+            self.assertEqual(to_e6('SELECT MAX("x") FROM t'), "SELECT MAX('x') FROM t")
+
     def test_dbr_double_quoted_identifier_aliases(self):
         """DBR_DOUBLE_QUOTED_IDENTIFIERS turns on STRING_ALIASES so a double-quoted alias
         from an ANSI-quoted Databricks source (spark.sql.doubleQuotedIdentifiers=true)
@@ -5140,44 +5178,6 @@ FROM dual"""
             "DATE_DIFF",
             transpile("SELECT 10 * 5 - 3"),
         )
-
-    def test_dbr_double_quoted_aggregate_argument(self):
-        # DBR_DOUBLE_QUOTED_IDENTIFIERS: the lone "..." argument of AVG/MAX/MIN/SUM is a column
-        from unittest import mock
-
-        from sqlglot.dialects import databricks
-
-        def to_e6(query):
-            return parse_one(query, read="databricks").sql("e6", from_dialect="databricks")
-
-        query = (
-            'SELECT c.s."h".id FROM c.s."h" JOIN (SELECT id, MAX("u") AS u FROM c.s."h" GROUP BY id)'
-            ' AS agg ON agg.u = c.s."h".u'
-        )
-        with mock.patch.object(databricks, "DBR_DOUBLE_QUOTED_IDENTIFIERS", True):
-            self.assertEqual(to_e6(query), query)
-            for function in ("AVG", "MAX", "MIN", "SUM"):
-                with self.subTest(function=function):
-                    sql = f'SELECT {function}("x") FROM t'
-                    self.assertEqual(to_e6(sql), sql)
-            for sql, expected in {
-                'SELECT max("x" /* c */) FROM t': 'SELECT MAX("x" /* c */) FROM t',
-                'SELECT max("x") OVER (PARTITION BY a) FROM t': (
-                    'SELECT MAX("x") OVER (PARTITION BY a) FROM t'
-                ),
-                # still strings
-                "SELECT max('x') FROM t": "SELECT MAX('x') FROM t",
-                'SELECT s.max("x") FROM t': "SELECT s.max('x') FROM t",
-                'SELECT max(LOWER("x")) FROM t': "SELECT MAX(LOWER('x')) FROM t",
-                'SELECT CONCAT("x") FROM t': "SELECT CONCAT('x') FROM t",
-                'SELECT * FROM t WHERE y IN ("x")': "SELECT * FROM t WHERE y IN ('x')",
-                'max("x")': 'MAX("x")',
-            }.items():
-                with self.subTest(sql=sql):
-                    self.assertEqual(to_e6(sql), expected)
-
-        with mock.patch.object(databricks, "DBR_DOUBLE_QUOTED_IDENTIFIERS", False):
-            self.assertEqual(to_e6('SELECT MAX("x") FROM t'), "SELECT MAX('x') FROM t")
 
     def test_postgres_date_addition_to_date_add(self):
         """Test that Postgres DATE + integer/interval is transpiled to DATE_ADD in E6.
