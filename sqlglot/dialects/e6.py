@@ -29,6 +29,9 @@ from typing import Any, Optional
 # it with from_dialect="databricks" so its args/semantics are Databricks-correct.
 HYBRID_MULTIDIALECT = os.getenv("HYBRID_MULTIDIALECT", "false").lower() == "true"
 
+# Databricks functions unknown to Postgres whose second argument is a date format
+DATABRICKS_FORMAT_FUNCS = {"DATE_FORMAT", "FROM_UNIXTIME", "TO_UNIX_TIMESTAMP", "UNIX_TIMESTAMP"}
+
 # Every byte except the ones E6 indent's in-quote tracking looks at (", ` and newline).
 _NOT_QUOTE_OR_NEWLINE = bytes(b for b in range(256) if b not in b'"`\n')
 
@@ -2709,6 +2712,20 @@ class E6(Dialect):
                 and len(expression.expressions) == 1
             ):
                 return self.sql(expression.expressions[0])
+
+            # Databricks fn(x, "yyyy-MM-dd"): Postgres reads the "..." format as a column, so rebuild
+            # the function as Databricks.
+            if (
+                self.from_dialect == "postgres"
+                and not is_qualified
+                and function_name.upper() in DATABRICKS_FORMAT_FUNCS
+                and len(expression.expressions) == 2
+            ):
+                fmt = expression.expressions[1]
+                if isinstance(fmt, exp.Column) and fmt.this.args.get("quoted") and not fmt.table:
+                    fmt.replace(exp.Literal.string(fmt.name))
+                    args = expression.expressions
+                    return self.sql(exp.func(function_name, *args, dialect="databricks"))
 
             if function_name.upper() in function_mapping_normal:
                 # Check if the function name needs to be mapped to a different one

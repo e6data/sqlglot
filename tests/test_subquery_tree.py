@@ -317,6 +317,41 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
             r"""SELECT "q"."a" AS "a" FROM (SELECT * FROM t WHERE "name" = 'O\'Brien') AS "q\"""",
         )
 
+    def test_databricks_double_quoted_format(self):
+        # at the root, in a subquery and in a CTE (part of the root), on every multidialect path
+        from fastapi.testclient import TestClient
+
+        import converter_api
+
+        fn = 'from_unixtime(x, "yyyy-MM-dd")'
+        queries = (
+            f"SELECT {fn} AS d FROM t",
+            f"SELECT s.d FROM (SELECT {fn} AS d FROM t) AS s",
+            f'SELECT "Custom SQL Query"."d" FROM (SELECT {fn} AS d FROM t) AS "Custom SQL Query"',
+            f"WITH q AS (SELECT {fn} AS d FROM t) SELECT d FROM q",
+        )
+        for flag in ("SUBQUERY_TREE_MULTIDIALECT", "SUBQUERY_TREE", None):
+            for query in queries:
+                with (
+                    self.subTest(flag=flag, query=query),
+                    mock.patch.dict("os.environ", {"E6_EXECUTOR_TYPE": "native"}),
+                    mock.patch.object(converter_api, flag or "SUBQUERY_TREE", bool(flag)),
+                ):
+                    response = TestClient(converter_api.app).post(
+                        "/convert-query",
+                        data={
+                            "query": query,
+                            "from_sql": "postgres",
+                            "feature_flags": json.dumps(
+                                {"PRETTY_PRINT": False, "MULTIDIALECT": True}
+                            ),
+                        },
+                    )
+                    self.assertEqual(
+                        response.json().get("converted_query"),
+                        query.replace(fn, "FORMAT_TIMESTAMP(FROM_UNIXTIME(x), 'y-MM-dd')"),
+                    )
+
     def test_inner_dialect_matches_split_path(self):
         # A region that fails the Postgres parse is read as INNER_DIALECT, as in split_pg_outer.
         from fastapi.testclient import TestClient

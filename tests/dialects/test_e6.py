@@ -5141,6 +5141,36 @@ FROM dual"""
             transpile("SELECT 10 * 5 - 3"),
         )
 
+    def test_postgres_databricks_double_quoted_format(self):
+        from unittest import mock
+
+        # Databricks fn(x, "yyyy-MM-dd") read as Postgres: the "..." is a format, not a column
+        for query, expected in {
+            'FROM_UNIXTIME(x, "yyyy-MM-dd")': "FORMAT_TIMESTAMP(FROM_UNIXTIME(x), 'y-MM-dd')",
+            'DATE_FORMAT("created_at", "hh:mm a")': (
+                "DATE_FORMAT(CAST(\"created_at\" AS TIMESTAMP), 'hh:mm a')"
+            ),
+            'UNIX_TIMESTAMP(x, "yyyy-MM-dd")': "TO_UNIX_TIMESTAMP(x, 'yyyy-MM-dd')",
+            'TO_UNIX_TIMESTAMP(x, "dd/MM/yyyy")': "TO_UNIX_TIMESTAMP(x, 'dd/MM/yyyy')",
+            # unchanged
+            "FROM_UNIXTIME(x, 'yyyy-MM-dd')": "FROM_UNIXTIME(x, 'yyyy-MM-dd')",
+            "FROM_UNIXTIME(x, fmt)": "FROM_UNIXTIME(x, fmt)",
+            'FROM_UNIXTIME("ts")': 'FROM_UNIXTIME("ts")',
+            "DATE_FORMAT(\"created_at\", 'yyyy')": "DATE_FORMAT(\"created_at\", 'yyyy')",
+            'DATE_FORMAT(x, t."f")': 'DATE_FORMAT(x, t."f")',
+            's.from_unixtime("t", "f")': 's.from_unixtime("t", "f")',
+            'FROM_UNIXTIME(x, "yyyy", "z")': 'FROM_UNIXTIME(x, "yyyy", "z")',
+            'TRY_DIVIDE("sales", "qty")': 'TRY_DIVIDE("sales", "qty")',
+            'MAX("sub_updated_dt")': 'MAX("sub_updated_dt")',
+        }.items():
+            with self.subTest(query=query), mock.patch.dict(
+                os.environ, {"E6_EXECUTOR_TYPE": "native"}
+            ):
+                tree = parse_one(f"SELECT {query} FROM t", read="postgres")
+                self.assertEqual(
+                    tree.sql("e6", from_dialect="postgres"), f"SELECT {expected} FROM t"
+                )
+
     def test_postgres_date_addition_to_date_add(self):
         """Test that Postgres DATE + integer/interval is transpiled to DATE_ADD in E6.
 
