@@ -5159,6 +5159,7 @@ FROM dual"""
             "DATE_FORMAT(\"created_at\", 'yyyy')": "DATE_FORMAT(\"created_at\", 'yyyy')",
             'DATE_FORMAT(x, t."f")': 'DATE_FORMAT(x, t."f")',
             's.from_unixtime("t", "f")': 's.from_unixtime("t", "f")',
+            'FROM_UNIXTIME(x, "yyyy", "z")': 'FROM_UNIXTIME(x, "yyyy", "z")',
             'TRY_DIVIDE("sales", "qty")': 'TRY_DIVIDE("sales", "qty")',
             'MAX("sub_updated_dt")': 'MAX("sub_updated_dt")',
         }.items():
