@@ -1,5 +1,7 @@
 # Build and Release for Transpiler (sqlglot converter API)
-# Builds the multi-arch transpiler image and pushes it to uniphi ECR and ACR —
+# Reusable workflow: builds the multi-arch transpiler image and pushes it to
+# uniphi ECR and ACR. It is called only from package-test.yml after the tests
+# and linter pass, so an image is never published for a red commit —
 # the only registries images are published to (no GCR, no main/serverless
 # beta/prod ECR).
 #
@@ -17,8 +19,14 @@
 # survive user-mode emulation.
 name: Build - Transpiler
 
+# Tagging (mirrors e6-query-engine component CI):
+# Exactly one tag (one manifest) per build:
+#   push to main / dispatch on main -> 3.0.<n>-<sha>
+#   pull request / dispatch elsewhere -> gh-pr-3.0.<n>-<sha>
+# <n> is the calling workflow's run number (package-test.yml), one series for all
+# builds. It is already past the Jenkins-era 3.0.1-3.0.195 tags.
 on:
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   id-token: write
@@ -26,16 +34,7 @@ permissions:
 
 env:
   RELEASE_NAME: transpiler
-  # Preserve the legacy Jenkins versioning scheme: 3.0.<build>. github.run_number
-  # restarts at 1 for this workflow while Jenkins is already at 3.0.195, so it is
-  # offset past the Jenkins series — otherwise the first GHA runs would publish
-  # 3.0.6/3.0.7 on top of a registry that already holds 3.0.6-* from years ago and
-  # version numbers would appear to run backwards. Raise the 1000 below if Jenkins
-  # ever catches up to it.
-  # NOTE: the offset is applied in the tags step below, not here — GitHub
-  # Actions expressions have no arithmetic operators, so `${{ 1000 + ... }}`
-  # is a workflow parse error rather than a value.
-  VERSION_OFFSET: 1000
+  # Version scheme: 3.0.<caller's github.run_number> (no offset).
 
   # Account ids double as the "is this registry configured?" flag; the guards
   # below test these rather than the secrets context, which is not available
@@ -53,8 +52,11 @@ env:
   ACR_REPOSITORY: transpiler
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: false
+  # github.workflow is the caller's name here; the suffix keeps this group
+  # separate from anything the caller may define.
+  group: ${{ github.workflow }}-image-${{ github.head_ref || github.ref }}
+  # A new push to a PR supersedes its in-flight image; main builds always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -149,24 +151,28 @@ jobs:
       - name: Generate production tags
         id: tags
         run: |
-          SHORT_SHA="${GITHUB_SHA:0:7}"
-          DATE_TAG=$(date +%Y.%m.%d)
-          VERSION="3.0.$(( VERSION_OFFSET + GITHUB_RUN_NUMBER ))"
+          # On pull_request, GITHUB_SHA is the synthetic merge commit; tag the
+          # PR head commit instead so the tag matches what the author pushed.
+          SOURCE_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          SHORT_SHA="${SOURCE_SHA:0:7}"
+          VERSION="3.0.${GITHUB_RUN_NUMBER}"
 
+          if [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
+            KIND="main"
+            PRIMARY="$VERSION-$SHORT_SHA"
+          else
+            # PR / non-main builds carry the gh-pr- prefix.
+            KIND="pr"
+            PRIMARY="gh-pr-$VERSION-$SHORT_SHA"
+          fi
+          TAGS="$PRIMARY"
+
+          echo "kind=$KIND" >> $GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
-
+          echo "primary=$PRIMARY" >> $GITHUB_OUTPUT
           echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
-          echo "date_tag=$DATE_TAG" >> $GITHUB_OUTPUT
-
-          # Generate all tag variations
-          TAGS="latest"
-          TAGS="$TAGS,sha-$SHORT_SHA"
-          TAGS="$TAGS,$DATE_TAG-$SHORT_SHA"
-          TAGS="$TAGS,$VERSION"
-          TAGS="$TAGS,$VERSION-$SHORT_SHA"
-
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
-          echo "Production tags: $TAGS"
+          echo "Tags ($KIND): $TAGS"
 
       # uniphi and ACR are required targets: these are the registries people
       # actually pull the transpiler from, so a missing credential for either is
@@ -201,8 +207,8 @@ jobs:
         if: env.ACR_ENABLED != ''
         run: echo ${{ secrets.ACR_TOKEN }} | docker login --username e6labs --password-stdin e6labs.azurecr.io
 
-      # Tags are attached only here, so a half-finished matrix never moves
-      # `latest` in any registry.
+      # The version tag is attached only here, so a half-finished matrix never
+      # publishes a single-arch image under it.
       - name: Create multi-arch manifests
         id: manifest
         run: |
@@ -231,12 +237,33 @@ jobs:
 
           # Same content everywhere, so any target's manifest digest will do.
           FIRST=$(echo $TARGETS | awk '{print $1}')
-          DIGEST=$(docker buildx imagetools inspect "$FIRST:latest" --format '{{json .}}' | jq -r '.manifest.digest')
+          DIGEST=$(docker buildx imagetools inspect "$FIRST:${{ steps.tags.outputs.primary }}" --format '{{json .}}' | jq -r '.manifest.digest')
           echo "digest=$DIGEST" >> $GITHUB_OUTPUT
           echo "pushed=$PUSHED" >> $GITHUB_OUTPUT
 
       - name: Summary
         run: |
+          {
+            if [ "${{ steps.tags.outputs.kind }}" = "main" ]; then
+              echo "### Transpiler image (main) — \`${{ steps.tags.outputs.primary }}\`"
+            else
+              echo "### Transpiler image (PR) — \`${{ steps.tags.outputs.primary }}\`"
+            fi
+            echo ""
+            echo "- commit: \`${{ steps.tags.outputs.short_sha }}\`"
+            echo "- digest: \`${{ steps.manifest.outputs.digest }}\`"
+            echo "- platforms: linux/amd64, linux/arm64"
+            echo ""
+            echo "| Image | Pull reference |"
+            echo "|---|---|"
+            IFS=',' read -ra TAG_ARRAY <<< "${{ steps.tags.outputs.tags }}"
+            for r in ${{ steps.manifest.outputs.pushed }}; do
+              for t in "${TAG_ARRAY[@]}"; do
+                echo "| \`$t\` | \`$r:$t\` |"
+              done
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
           echo "Release Complete!"
           echo "Version: ${{ steps.tags.outputs.version }}"
           echo "Git SHA: ${{ steps.tags.outputs.short_sha }}"
