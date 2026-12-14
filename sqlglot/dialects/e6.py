@@ -3745,7 +3745,6 @@ class E6(Dialect):
             exp.ArrayUniqueAgg: lambda self, e: f"ARRAY_AGG(DISTINCT {self.sql(e, 'this')})",
             exp.ArrayPosition: lambda self, e: self.func("ARRAY_POSITION", e.expression, e.this),
             exp.SafeDivide: rename_func("TRY_DIVIDE"),
-            exp.SortArray: rename_func("ARRAY_SORT"),
             exp.TableFromRows: tablefromrows_sql,
             exp.AtTimeZone: attimezone_sql,
             exp.BitwiseLeftShift: lambda self, e: self.func("SHIFTLEFT", e.this, e.expression),

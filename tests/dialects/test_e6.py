@@ -174,12 +174,28 @@ class TestE6(Validator):
             },
         )
 
+        # e6 implements SORT_ARRAY with Spark's null order on both executors. ARRAY_SORT's boolean
+        # form puts nulls on the other side, and the native executor's ARRAY_SORT only takes a
+        # comparator.
         self.validate_all(
-            "SELECT ARRAY_SORT(col) FROM table",
+            "SELECT SORT_ARRAY(col) FROM table",
             read={
                 "databricks": "SELECT SORT_ARRAY(col) FROM table",
                 "spark": "SELECT SORT_ARRAY(col) FROM table",
                 "hive": "SELECT SORT_ARRAY(col) FROM table",
+            },
+        )
+        self.validate_all(
+            "SELECT SORT_ARRAY(col, FALSE) FROM table",
+            read={
+                "databricks": "SELECT SORT_ARRAY(col, false) FROM table",
+                "spark": "SELECT SORT_ARRAY(col, false) FROM table",
+            },
+        )
+        self.validate_all(
+            "SELECT ARRAY_SORT(col, (l, r) -> 0) FROM table",
+            read={
+                "databricks": "SELECT ARRAY_SORT(col, (l, r) -> 0) FROM table",
             },
         )
 
