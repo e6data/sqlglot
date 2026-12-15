@@ -58,11 +58,15 @@ class TestE6(Validator):
             read={"databricks": "SELECT FIRST(zone) AS zone FROM filtered_zones"},
         )
 
-        # SPLIT(...)[i] is preserved as e6's 0-based array-index bracket (the e6 engine indexes
-        # SPLIT brackets 0-based, so [0] is the first token) rather than rewritten to a 1-based
-        # ELEMENT_AT -- same element, and the index stays identical to the source.
+        # SPLIT(...)[i] is 0-based in Databricks, so it becomes the 1-based ELEMENT_AT(..., i + 1).
+        # A bare bracket is wrong on the native executor, which reads a transpiled bracket as
+        # already 1-based: SPLIT('2x Platinum', 'x')[1] would return '2', not ' Platinum'.
         self.validate_all(
-            "SELECT store_name, sku_id, TRIM(SPLIT(cause, ':')[0]) AS dispersion_cause FROM gold.control_tower.inventory_dispersion_loss_tree LATERAL VIEW EXPLODE(SPLIT(dispersion_cause_txn, ',')) AS cause WHERE dispersion_cause_txn IS NOT NULL",
+            "SELECT ELEMENT_AT(SPLIT(description, 'x'), 2) FROM t",
+            read={"databricks": "SELECT split(description, 'x')[1] FROM t"},
+        )
+        self.validate_all(
+            "SELECT store_name, sku_id, TRIM(ELEMENT_AT(SPLIT(cause, ':'), 1)) AS dispersion_cause FROM gold.control_tower.inventory_dispersion_loss_tree LATERAL VIEW EXPLODE(SPLIT(dispersion_cause_txn, ',')) AS cause WHERE dispersion_cause_txn IS NOT NULL",
             read={
                 "databricks": "SELECT store_name, sku_id, TRIM(SPLIT(cause, ':') [0]) AS dispersion_cause FROM gold.control_tower.inventory_dispersion_loss_tree LATERAL VIEW explode(SPLIT(dispersion_cause_txn, ',')) AS cause WHERE dispersion_cause_txn IS NOT NULL"
             },
@@ -71,16 +75,16 @@ class TestE6(Validator):
         # SPLIT is a Databricks/Spark 0-based array function. In the multidialect flow the
         # postgres outer region parses a 0-based SPLIT(x, d)[0] with postgres 1-based array
         # semantics; without the guard e6 emits ELEMENT_AT(SPLIT(...), 0), an out-of-range
-        # index the engine rejects ("element_at index must be > 0 or < 0, got 0"). Preserve
-        # the author's 0-based bracket instead.
+        # index the engine rejects ("element_at index must be > 0 or < 0, got 0"). Shift the
+        # author's 0-based index to ELEMENT_AT's 1-based one, as the databricks reader does.
         self.validate_all(
-            "SELECT LENGTH(SPLIT(fm.entity_id, '~')[0]) + 2 AS content_age FROM t AS fm",
+            "SELECT LENGTH(ELEMENT_AT(SPLIT(fm.entity_id, '~'), 1)) + 2 AS content_age FROM t AS fm",
             read={
                 "postgres": "SELECT LENGTH(SPLIT(fm.entity_id, '~')[0]) + 2 AS content_age FROM t fm"
             },
         )
         self.validate_all(
-            "SELECT SPLIT(fm.entity_id, '~')[2] AS x FROM t AS fm",
+            "SELECT ELEMENT_AT(SPLIT(fm.entity_id, '~'), 3) AS x FROM t AS fm",
             read={"postgres": "SELECT SPLIT(fm.entity_id, '~')[2] AS x FROM t fm"},
         )
 

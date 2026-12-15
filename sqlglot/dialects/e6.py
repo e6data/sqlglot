@@ -2550,25 +2550,23 @@ class E6(Dialect):
                     _variant_root_value(expression.this), _bracket_path_segments(expression)
                 )
 
-            # SPLIT(...) is a Databricks/Spark 0-based array function, and the e6 engine indexes
-            # the SPLIT bracket 0-based too (verified: SPLIT('10~ABC~XYZ','~')[0] -> '10'), so
-            # preserve the author's array-index bracket instead of rewriting it to a 1-based
-            # ELEMENT_AT. Do it for both readers so a SPLIT renders identically whether it stayed
-            # on the postgres path or was re-dialected to databricks in a subquery. The stored
-            # subscript differs by reader (postgres 1-based normalizes [0] to -1, databricks
-            # 0-based keeps 0), so undo it with the reader's own index offset to land back on [0].
-            # (Without this the postgres path emits ELEMENT_AT(..., 0), which the engine rejects.)
-            if self.from_dialect in ("postgres", "databricks") and isinstance(
+            # SPLIT(...) is a Databricks/Spark 0-based array function, so SPLIT(x, d)[0] is the
+            # first token. Emit the 1-based ELEMENT_AT, never a bare bracket: the native executor
+            # reads a bracket from a transpiled dialect as already shifted to 1-based, so an
+            # unshifted SPLIT(x, d)[1] returns the first token instead of the second. The
+            # databricks reader takes the default ELEMENT_AT path below. The postgres reader (the
+            # multidialect outer region) stored the author's 0-based index shifted down by 1
+            # ([0] -> -1), so add 2 to land on ELEMENT_AT(..., 1).
+            if self.from_dialect == "postgres" and isinstance(
                 expression.this, (exp.Split, exp.RegexpSplit)
             ):
-                from_offset = 0 if self.from_dialect == "databricks" else 1
                 idx = seq_get(
                     apply_index_offset(
-                        expression.this, [e.copy() for e in expression.expressions], from_offset
+                        expression.this, [e.copy() for e in expression.expressions], 2
                     ),
                     0,
                 )
-                return f"{self.sql(expression.this)}[{self.sql(idx)}]"
+                return self.func("ELEMENT_AT", expression.this, idx)
 
             # Inside a VALUES clause, map[...] bracket syntax should be preserved
             # as-is. In Databricks MAP() with parens is the constructor; map[...]
