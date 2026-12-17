@@ -2858,6 +2858,49 @@ class TestE6(Validator):
         finally:
             os.environ.pop("E6_EXECUTOR_TYPE", None)
 
+    def test_databricks_native_passthrough(self):
+        # With E6_EXECUTOR_TYPE=native, Databricks functions that the planner resolves and the
+        # native executor implements are emitted as written instead of being rewritten.
+        os.environ["E6_EXECUTOR_TYPE"] = "native"
+        try:
+            for sql in (
+                "SELECT ARRAY_SIZE(a)",
+                "SELECT ENCODE(s, 'UTF-16')",
+                "SELECT INSTR(s, 'x')",
+                "SELECT LOG10(x)",
+                "SELECT LOG2(x)",
+                "SELECT MAP_FROM_ARRAYS(ks, vs)",
+                "SELECT NEXT_DAY(d, 'MON')",
+                "SELECT NEXT_DAY(d, dow)",
+                "SELECT SPACE(3)",
+                "SELECT TIMESTAMP_SECONDS(x)",
+                "SELECT TIMESTAMP_MILLIS(x)",
+                "SELECT TIMESTAMP_MICROS(x)",
+                "SELECT FROM_UNIXTIME(x, 'yyyy-MM-dd HH:mm:ss')",
+            ):
+                with self.subTest(sql=sql):
+                    self.validate_all(sql, read={"databricks": sql})
+
+            self.validate_all(
+                "SELECT TO_UTC_TIMESTAMP(CAST(ts AS TIMESTAMP), 'Asia/Kolkata')",
+                read={"databricks": "SELECT to_utc_timestamp(ts, 'Asia/Kolkata')"},
+            )
+            self.validate_all(
+                "SELECT FROM_UNIXTIME(x, 'yyyy-MM-dd''T''HH:mm')",
+                read={"databricks": """SELECT from_unixtime(x, "yyyy-MM-dd'T'HH:mm")"""},
+            )
+            # Other spellings of the same nodes keep their e6 form.
+            self.validate_all("SELECT SIZE(a)", read={"databricks": "SELECT size(a)"})
+            self.validate_all("SELECT LOG(10, x)", read={"databricks": "SELECT log(10, x)"})
+            self.validate_all("SELECT LOCATE('x', s)", read={"databricks": "SELECT locate('x', s)"})
+        finally:
+            os.environ.pop("E6_EXECUTOR_TYPE", None)
+
+        # Default (java) keeps the e6 rewrites.
+        self.validate_all("SELECT SIZE(a)", read={"databricks": "SELECT array_size(a)"})
+        self.validate_all("SELECT TO_UTF8(s)", read={"databricks": "SELECT encode(s, 'UTF-16')"})
+        self.validate_all("SELECT LOG(10, x)", read={"databricks": "SELECT log10(x)"})
+
     def test_databricks_mod_precedence(self):
         # Databricks binds % like * and /: tighter than + and -, left to right with * and /
         self.validate_all("SELECT a - MOD(b, 7)", read={"databricks": "SELECT a - b % 7"})

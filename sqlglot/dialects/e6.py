@@ -2212,6 +2212,13 @@ class E6(Dialect):
             date_expr = expression.this
             day_expr = expression.expression
 
+            # The native executor implements Databricks NEXT_DAY, including a non-literal day.
+            if (
+                os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+                and self.from_dialect == "databricks"
+            ):
+                return self.func("NEXT_DAY", date_expr, day_expr)
+
             # If the day-of-week argument is a string literal, resolve it to an integer index
             if isinstance(day_expr, exp.Literal) and day_expr.is_string:
                 day_name = day_expr.this.upper()
@@ -3278,6 +3285,27 @@ class E6(Dialect):
             ):
                 return f"CAST({self.sql(unix_expr)} AS TIMESTAMP)"
 
+            # The native executor implements these Databricks functions, and reads Databricks
+            # format tokens (as in format_date_sql), so keep the call and its source format.
+            if (
+                os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+                and self.from_dialect == "databricks"
+            ):
+                name = (expression.meta.get("name") or "").upper()
+                if name in ("TIMESTAMP_SECONDS", "TIMESTAMP_MILLIS", "TIMESTAMP_MICROS"):
+                    return self.func(name, unix_expr)
+                if name == "FROM_UNIXTIME" and format_expr is not None and format_expr.is_string:
+                    from sqlglot.dialects.databricks import Databricks
+                    from sqlglot.time import format_time
+
+                    databricks_format = format_time(
+                        format_expr.name,
+                        Databricks.INVERSE_TIME_MAPPING,
+                        Databricks.INVERSE_TIME_TRIE,
+                    )
+                    databricks_format = (databricks_format or "").replace("'", "''")
+                    return self.func(name, unix_expr, f"'{databricks_format}'")
+
             # If scale is seconds, use FROM_UNIXTIME_WITHUNIT
             if scale_expr and scale_expr.this == "seconds":
                 return self.func("FROM_UNIXTIME_WITHUNIT", unix_expr, scale_expr)
@@ -3731,7 +3759,13 @@ class E6(Dialect):
             exp.ArrayContains: rename_func("ARRAY_CONTAINS"),
             exp.ArrayFilter: filter_array_sql,
             exp.ArrayToString: rename_func("ARRAY_JOIN"),
-            exp.ArraySize: rename_func("size"),
+            exp.ArraySize: lambda self, e: rename_func(
+                "ARRAY_SIZE"
+                if os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+                and self.from_dialect == "databricks"
+                and (e.meta.get("name") or "").upper() == "ARRAY_SIZE"
+                else "size"
+            )(self, e),
             exp.ArraySlice: lambda self, e: self.func(
                 "ARRAY_SLICE",
                 e.args.get("this"),
@@ -3772,7 +3806,10 @@ class E6(Dialect):
             exp.DayOfWeek: rename_func("DAYOFWEEK"),
             exp.DayOfYear: extract_sql,
             exp.Dot: lambda self, e: self.dot_sql(e),
-            exp.Encode: lambda self, e: self.func("TO_UTF8", e.this),
+            exp.Encode: lambda self, e: self.func("ENCODE", e.this, e.args.get("charset"))
+            if os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+            and self.from_dialect == "databricks"
+            else self.func("TO_UTF8", e.this),
             exp.Exists: lambda self, e: self.exists_sql(e),
             exp.Explode: explode_sql,
             exp.Extract: extract,
@@ -3782,8 +3819,11 @@ class E6(Dialect):
             exp.FormatDatetime: rename_func("FORMAT_DATETIME"),
             exp.FromBase64: rename_func("unbase64"),
             exp.FromTimeZone: lambda self, e: self.func(
-                "CONVERT_TIMEZONE", e.args.get("zone"), "'UTC'", e.this
-            ),
+                "TO_UTC_TIMESTAMP", e.this, e.args.get("zone")
+            )
+            if os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+            and self.from_dialect == "databricks"
+            else self.func("CONVERT_TIMEZONE", e.args.get("zone"), "'UTC'", e.this),
             exp.ConvertTimezone: rename_func("CONVERT_TIMEZONE"),
             exp.FromISO8601Timestamp: from_iso8601_timestamp_sql,
             exp.GenerateSeries: generateseries_sql,
@@ -3801,7 +3841,11 @@ class E6(Dialect):
             exp.LastValue: rename_func("LAST_VALUE"),
             exp.NextDay: _next_day_sql,
             exp.Length: length_sql,
-            exp.Log: lambda self, e: self.func("LOG", e.this, e.expression)
+            exp.Log: lambda self, e: self.func(e.meta["name"].upper(), e.expression)
+            if os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+            and self.from_dialect == "databricks"
+            and (e.meta.get("name") or "").upper() in ("LOG10", "LOG2")
+            else self.func("LOG", e.this, e.expression)
             if e.expression
             else self.func("LOG", exp.Literal.number("2.718281828459045"), e.this),
             # DBR parses single-argument LOG(x) into an Ln node (it treats log as
@@ -3818,7 +3862,12 @@ class E6(Dialect):
             if self.from_dialect == "databricks"
             else self.makeinterval_sql(e),
             databricks.DatabricksMakeInterval: make_interval_sql,
-            exp.Map: map_sql,
+            exp.Map: lambda self, e: self.func(
+                "MAP_FROM_ARRAYS", e.args.get("keys"), e.args.get("values")
+            )
+            if os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+            and self.from_dialect == "databricks"
+            else self.map_sql(e),
             exp.Max: max_or_greatest,
             exp.MD5Digest: lambda self, e: self.func("MD5", e.this),
             exp.Min: min_or_least,
@@ -3844,14 +3893,19 @@ class E6(Dialect):
             exp.RegexpReplace: rename_func("REGEXP_REPLACE"),
             exp.RegexpSplit: split_sql,
             # exp.Select: select_sql,
-            exp.Space: lambda self, e: self.func("REPEAT", exp.Literal.string(" "), e.this),
+            exp.Space: lambda self, e: self.func("SPACE", e.this)
+            if os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+            and self.from_dialect == "databricks"
+            else self.func("REPEAT", exp.Literal.string(" "), e.this),
             exp.Split: split_sql,
             exp.SplitPart: rename_func("SPLIT_PART"),
             exp.Stddev: rename_func("STDDEV"),
             exp.StddevPop: rename_func("STDDEV_POP"),
-            exp.StrPosition: lambda self, e: self.func(
-                "LOCATE", e.args.get("substr"), e.this, e.args.get("position")
-            ),
+            exp.StrPosition: lambda self, e: self.func("INSTR", e.this, e.args.get("substr"))
+            if os.getenv("E6_EXECUTOR_TYPE", "java").lower() == "native"
+            and self.from_dialect == "databricks"
+            and (e.meta.get("name") or "").upper() == "INSTR"
+            else self.func("LOCATE", e.args.get("substr"), e.this, e.args.get("position")),
             exp.StrToDate: lambda self, e: self.func(
                 "TO_DATE", e.this, add_single_quotes(self.convert_format_time(e))
             ),
