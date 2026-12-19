@@ -167,6 +167,29 @@ def _region_to_e6(
         )
     else:
         tree = sqlglot.parse_one(region_sql, read=from_sql, error_level=None)
+    # With a Databricks INNER_DIALECT, a region read as Postgres may be Databricks SQL, where
+    # "..." is a string. An unqualified "..." in an IN list or as a LIKE pattern is that string,
+    # not a column: x IN ("Robot"), x LIKE "%instagram%". (Not under HYBRID_MULTIDIALECT: there
+    # "..." may be a backtick name.)
+    if (
+        from_sql == "postgres"
+        and inner_dialect == "databricks"
+        and tree
+        and not HYBRID_MULTIDIALECT
+    ):
+        for col in list(tree.find_all(sqlglot.exp.Column)):
+            if (
+                col.this.args.get("quoted")
+                and not col.table
+                and (
+                    (isinstance(col.parent, sqlglot.exp.In) and col.arg_key == "expressions")
+                    or (
+                        isinstance(col.parent, (sqlglot.exp.Like, sqlglot.exp.ILike))
+                        and col.arg_key == "expression"
+                    )
+                )
+            ):
+                col.replace(sqlglot.exp.Literal.string(col.name))
     _parse_ms = (time.perf_counter() - _t) * 1000
     # AST transforms folded into one combined walk (sanitize comments + VALUES/CTE fixes +
     # case-sensitive CTE table renaming). Identifier quoting is no longer a separate walk here:
@@ -317,7 +340,7 @@ def _convert_query(query, query_id, from_sql, to_sql, feature_flags):
         )
 
         # Outer wrapper: postgres -> e6 (logs its own parse/generate times).
-        converted_query = _region_to_e6(outer, "postgres", pretty)
+        converted_query = _region_to_e6(outer, "postgres", pretty, inner_dialect=inner_dialect)
 
         # Each inner subquery: <inner_dialect> -> e6, then splice it back into the outer.
         _splice_ms = 0.0

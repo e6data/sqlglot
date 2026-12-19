@@ -352,6 +352,59 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                         query.replace(fn, "FORMAT_TIMESTAMP(FROM_UNIXTIME(x), 'y-MM-dd')"),
                     )
 
+    def test_databricks_double_quoted_in_and_like(self):
+        # Databricks x IN ("a") / x LIKE "%a%" read as Postgres: the "..." is a string, on every
+        # multidialect path. A qualified, subquery or IN-field "..." stays a column, and so does
+        # every "..." when INNER_DIALECT is snowflake. The request is the planner's with
+        # ENABLE_MULTIDIALECT_TRANSPILE on for a PG-gateway (Qlik) query.
+        from fastapi.testclient import TestClient
+
+        import converter_api
+
+        cond = 'c NOT IN ("Robot", "Robot Mobile") AND u LIKE "%instagram%"'
+        e6_cond = "NOT \"c\" IN ('Robot', 'Robot Mobile') AND u LIKE '%instagram%'"
+        columns = 'SELECT a FROM t WHERE "a" IN (1, 2) AND x IN (t."c") AND "b" IN (SELECT "b" FROM u) AND x LIKE t."p"'
+        cases = (
+            ("databricks", f"SELECT a FROM t WHERE {cond}", f"SELECT a FROM t WHERE {e6_cond}"),
+            (
+                "databricks",
+                f"SELECT s.a FROM (SELECT a FROM t WHERE {cond}) AS s",
+                f"SELECT s.a FROM (SELECT a FROM t WHERE {e6_cond}) AS s",
+            ),
+            (
+                "databricks",
+                f"WITH q AS (SELECT a FROM t WHERE {cond}) SELECT a FROM q",
+                f"WITH q AS (SELECT a FROM t WHERE {e6_cond}) SELECT a FROM q",
+            ),
+            ("databricks", columns, columns),
+            (
+                "snowflake",
+                f"SELECT a FROM t WHERE {cond}",
+                'SELECT a FROM t WHERE NOT "c" IN ("Robot", "Robot Mobile") AND u LIKE "%instagram%"',
+            ),
+        )
+        for flag in ("SUBQUERY_TREE_MULTIDIALECT", "SUBQUERY_TREE", None):
+            for inner_dialect, query, expected in cases:
+                with (
+                    self.subTest(flag=flag, inner_dialect=inner_dialect, query=query),
+                    mock.patch.object(converter_api, flag or "SUBQUERY_TREE", bool(flag)),
+                ):
+                    response = TestClient(converter_api.app).post(
+                        "/convert-query",
+                        data={
+                            "query": query,
+                            "from_sql": "postgres",
+                            "feature_flags": json.dumps(
+                                {
+                                    "PRETTY_PRINT": False,
+                                    "MULTIDIALECT": True,
+                                    "INNER_DIALECT": inner_dialect,
+                                }
+                            ),
+                        },
+                    )
+                    self.assertEqual(response.json().get("converted_query"), expected)
+
     def test_inner_dialect_matches_split_path(self):
         # A region that fails the Postgres parse is read as INNER_DIALECT, as in split_pg_outer.
         from fastapi.testclient import TestClient
