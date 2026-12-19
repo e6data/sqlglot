@@ -123,6 +123,28 @@ def escape_unicode(s: str) -> str:
     return s.encode("unicode_escape").decode("ascii")
 
 
+# The value slots where a Databricks "..." is a string: x IN ("Robot"), x LIKE "%a%",
+# x RLIKE "a.*", x = "UK" (right side only), x BETWEEN "a" AND "b", CASE ... THEN "New" ELSE
+# "Refreshed", IF(c, "a", "b"), array_contains(arr, "a"). Everywhere else (a SELECT item, an
+# aggregate or other function argument, the left side of a comparison) "..." stays a column.
+_DATABRICKS_STRING_SLOTS = {
+    sqlglot.exp.In: ("expressions",),
+    sqlglot.exp.Like: ("expression",),
+    sqlglot.exp.ILike: ("expression",),
+    sqlglot.exp.RegexpLike: ("expression",),
+    sqlglot.exp.EQ: ("expression",),
+    sqlglot.exp.NEQ: ("expression",),
+    sqlglot.exp.GT: ("expression",),
+    sqlglot.exp.GTE: ("expression",),
+    sqlglot.exp.LT: ("expression",),
+    sqlglot.exp.LTE: ("expression",),
+    sqlglot.exp.Between: ("low", "high"),
+    sqlglot.exp.If: ("true", "false"),
+    sqlglot.exp.Case: ("default",),
+    sqlglot.exp.ArrayContains: ("expression",),
+}
+
+
 def _region_to_e6(
     region_sql: str,
     from_sql: Optional[str],
@@ -168,9 +190,9 @@ def _region_to_e6(
     else:
         tree = sqlglot.parse_one(region_sql, read=from_sql, error_level=None)
     # With a Databricks INNER_DIALECT, a region read as Postgres may be Databricks SQL, where
-    # "..." is a string. An unqualified "..." in an IN list or as a LIKE pattern is that string,
-    # not a column: x IN ("Robot"), x LIKE "%instagram%". (Not under HYBRID_MULTIDIALECT: there
-    # "..." may be a backtick name.)
+    # "..." is a string. An unqualified "..." in a value slot is that string, not a column (see
+    # _DATABRICKS_STRING_SLOTS). (Not under HYBRID_MULTIDIALECT: there "..." may be a backtick
+    # name.)
     if (
         from_sql == "postgres"
         and inner_dialect == "databricks"
@@ -181,13 +203,7 @@ def _region_to_e6(
             if (
                 col.this.args.get("quoted")
                 and not col.table
-                and (
-                    (isinstance(col.parent, sqlglot.exp.In) and col.arg_key == "expressions")
-                    or (
-                        isinstance(col.parent, (sqlglot.exp.Like, sqlglot.exp.ILike))
-                        and col.arg_key == "expression"
-                    )
-                )
+                and col.arg_key in _DATABRICKS_STRING_SLOTS.get(type(col.parent), ())
             ):
                 col.replace(sqlglot.exp.Literal.string(col.name))
     _parse_ms = (time.perf_counter() - _t) * 1000
