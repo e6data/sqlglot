@@ -141,6 +141,7 @@ class TestSubqueryTreeStructure(unittest.TestCase):
             "SELECT * EXCEPT (market), market AS network FROM t",
         )
 
+
 class TestSubqueryTreeTrigger(unittest.TestCase):
     """SUBQUERY_TREE uses the tree for every query; SUBQUERY_TREE_MULTIDIALECT only when the
     planner sends the MULTIDIALECT flag."""
