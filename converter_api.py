@@ -189,19 +189,6 @@ def _region_to_e6(
         )
     else:
         tree = sqlglot.parse_one(region_sql, read=from_sql, error_level=None)
-    # RLIKE(a, b) is a function in Databricks and Snowflake but not in Postgres, so a region read
-    # as Postgres keeps it as an unknown function, and e6 has RLIKE only as an operator. Read it
-    # as the regex match the inner dialect's parser builds, so e6 gets REGEXP_LIKE(a, b).
-    if from_sql == "postgres" and tree:
-        for func in list(tree.find_all(sqlglot.exp.Anonymous)):
-            if (
-                func.name.upper() == "RLIKE"
-                and len(func.expressions) == 2
-                and not isinstance(func.parent, sqlglot.exp.Dot)
-            ):
-                func.replace(
-                    sqlglot.exp.RegexpLike(this=func.expressions[0], expression=func.expressions[1])
-                )
     # With a Databricks INNER_DIALECT, a region read as Postgres may be Databricks SQL, where
     # "..." is a string. An unqualified "..." in a value slot is that string, not a column (see
     # _DATABRICKS_STRING_SLOTS), unless the region quotes a name that only Postgres SQL quotes:

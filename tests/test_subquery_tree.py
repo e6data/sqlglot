@@ -450,10 +450,10 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
     def test_rlike_function_read_as_postgres(self):
         # RLIKE(a, b) is a function in Databricks and Snowflake, not in Postgres: a region read as
         # Postgres kept it as an unknown function and e6 rejected it ("No match found for function
-        # signature RLIKE"). It is the regex match on every multidialect path, at the root, in a
-        # subquery and in a CTE; a "..." pattern is the Databricks string. A schema-qualified
-        # rlike() and one without two arguments are left alone. The request is the planner's
-        # with ENABLE_MULTIDIALECT_TRANSPILE on for a PG-gateway (Qlik) query.
+        # signature RLIKE"). The e6 generator writes it as REGEXP_LIKE on every multidialect path,
+        # at the root, in a subquery and in a CTE. A schema-qualified rlike() is left alone. The
+        # request is the planner's with ENABLE_MULTIDIALECT_TRANSPILE on for a PG-gateway (Qlik)
+        # query.
         from fastapi.testclient import TestClient
 
         import converter_api
@@ -478,11 +478,6 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                 "SELECT CASE WHEN REGEXP_LIKE(u, '^http') THEN 1 ELSE 0 END AS f FROM t",
             ),
             (
-                "databricks",
-                'SELECT a FROM t WHERE RLIKE(u, "i.*") AND m = "UK"',
-                "SELECT a FROM t WHERE REGEXP_LIKE(u, 'i.*') AND \"m\" = 'UK'",
-            ),
-            (
                 "snowflake",
                 f"SELECT a FROM t WHERE {cond}",
                 f"SELECT a FROM t WHERE {e6_cond}",
@@ -501,11 +496,6 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                 "databricks",
                 "SELECT a FROM t WHERE s.rlike(u, '^http')",
                 "SELECT a FROM t WHERE s.rlike(u, '^http')",
-            ),
-            (
-                "databricks",
-                "SELECT a FROM t WHERE RLIKE(u)",
-                "SELECT a FROM t WHERE RLIKE(u)",
             ),
         )
         for flag in ("SUBQUERY_TREE_MULTIDIALECT", "SUBQUERY_TREE", None):

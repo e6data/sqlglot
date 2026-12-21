@@ -2695,7 +2695,7 @@ class E6(Dialect):
 
         def anonymous_sql(self, expression: exp.Anonymous) -> str:
             # Map the function names that need to be rewritten with same order of arguments
-            function_mapping_normal = {"REGEXP_INSTR": "INSTR"}
+            function_mapping_normal = {"REGEXP_INSTR": "INSTR", "RLIKE": "REGEXP_LIKE"}
             # Use the unquoted function name so backtick-quoted names are not quoted in e6
             function_name = expression.name
 
@@ -2726,7 +2726,7 @@ class E6(Dialect):
                     args = expression.expressions
                     return self.sql(exp.func(function_name, *args, dialect="databricks"))
 
-            if function_name.upper() in function_mapping_normal:
+            if function_name.upper() in function_mapping_normal and not is_qualified:
                 # Check if the function name needs to be mapped to a different one
                 mapped_function = function_mapping_normal.get(function_name.upper(), function_name)
 

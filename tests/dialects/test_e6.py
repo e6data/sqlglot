@@ -1197,6 +1197,7 @@ class TestE6(Validator):
                 "spark": "a RLIKE 'x'",
                 "databricks": "a RLIKE 'x'",
                 "bigquery": "REGEXP_CONTAINS(a, 'x')",
+                "postgres": "RLIKE(a, 'x')",
             },
             write={
                 "spark": "a RLIKE 'x'",
