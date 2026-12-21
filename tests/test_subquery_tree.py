@@ -354,11 +354,13 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
 
     def test_databricks_double_quoted_strings(self):
         # A Databricks "..." in a value slot (IN, LIKE, RLIKE, comparison right side, BETWEEN,
-        # CASE THEN/ELSE, array_contains) read as Postgres is a string, on every multidialect path.
-        # A SELECT item, aggregate or other function argument, comparison left side, qualified,
-        # subquery or IN-field "..." stays a column, and so does every "..." when INNER_DIALECT
-        # is snowflake. The request is the planner's with ENABLE_MULTIDIALECT_TRANSPILE on for a
-        # PG-gateway (Qlik) query.
+        # CASE THEN/ELSE, array_contains) read as Postgres is a string, on every multidialect path,
+        # when the query uses "..." nowhere else (aliases aside). A SELECT item, aggregate or
+        # other function argument, comparison left side, qualified, subquery or IN-field "..."
+        # stays a column, and so does every "..." in a query that quotes any such name (Postgres
+        # SQL: "k1" = "k2") or when INNER_DIALECT is snowflake. A query quoting nothing but
+        # THEN/ELSE values is read as Databricks: strings. The request is the planner's with
+        # ENABLE_MULTIDIALECT_TRANSPILE on for a PG-gateway (Qlik) query.
         from fastapi.testclient import TestClient
 
         import converter_api
@@ -394,6 +396,21 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                 "AND d BETWEEN 'a' AND 'b' AND REGEXP_LIKE(u, 'i.*') AND ARRAY_CONTAINS(p, 'nyt-audio')",
             ),
             ("databricks", cn_columns, cn_columns),
+            # Postgres SQL quoting names: every "..." stays a column.
+            *(
+                ("databricks", query, query)
+                for query in (
+                    'SELECT * FROM t1 JOIN t2 ON "k1" = "k2"',
+                    'SELECT * FROM t WHERE "a" = "b"',
+                    'SELECT CASE WHEN "x" > 0 THEN "col_a" ELSE "col_b" END FROM t',
+                    'SELECT "id" FROM t WHERE x IN ("Robot") AND u LIKE "%instagram%"',
+                )
+            ),
+            (
+                "databricks",
+                'SELECT CASE WHEN x > 0 THEN "col_a" ELSE "col_b" END FROM t',
+                "SELECT CASE WHEN x > 0 THEN 'col_a' ELSE 'col_b' END FROM t",
+            ),
             (
                 "snowflake",
                 f"SELECT a FROM t WHERE {cond}",

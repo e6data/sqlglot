@@ -126,7 +126,7 @@ def escape_unicode(s: str) -> str:
 # The value slots where a Databricks "..." is a string: x IN ("Robot"), x LIKE "%a%",
 # x RLIKE "a.*", x = "UK" (right side only), x BETWEEN "a" AND "b", CASE ... THEN "New" ELSE
 # "Refreshed", IF(c, "a", "b"), array_contains(arr, "a"). Everywhere else (a SELECT item, an
-# aggregate or other function argument, the left side of a comparison) "..." stays a column.
+# aggregate or other function argument, the left side of a comparison) "..." is a name.
 _DATABRICKS_STRING_SLOTS = {
     sqlglot.exp.In: ("expressions",),
     sqlglot.exp.Like: ("expression",),
@@ -191,7 +191,9 @@ def _region_to_e6(
         tree = sqlglot.parse_one(region_sql, read=from_sql, error_level=None)
     # With a Databricks INNER_DIALECT, a region read as Postgres may be Databricks SQL, where
     # "..." is a string. An unqualified "..." in a value slot is that string, not a column (see
-    # _DATABRICKS_STRING_SLOTS). (Not under HYBRID_MULTIDIALECT: there "..." may be a backtick
+    # _DATABRICKS_STRING_SLOTS), but only when the region uses "..." nowhere else (aliases
+    # aside). Postgres SQL quotes names too ("k1" = "k2", FROM "t", t."c", SUM("x")), and then
+    # every "..." stays a column. (Not under HYBRID_MULTIDIALECT: there "..." may be a backtick
     # name.)
     if (
         from_sql == "postgres"
@@ -199,12 +201,22 @@ def _region_to_e6(
         and tree
         and not HYBRID_MULTIDIALECT
     ):
-        for col in list(tree.find_all(sqlglot.exp.Column)):
-            if (
-                col.this.args.get("quoted")
-                and not col.table
-                and col.arg_key in _DATABRICKS_STRING_SLOTS.get(type(col.parent), ())
-            ):
+        quoted = [
+            i
+            for i in tree.find_all(sqlglot.exp.Identifier)
+            if i.args.get("quoted")
+            and not isinstance(i.parent, (sqlglot.exp.Alias, sqlglot.exp.TableAlias))
+        ]
+        strings = [
+            i.parent
+            for i in quoted
+            if isinstance(i.parent, sqlglot.exp.Column)
+            and i.arg_key == "this"
+            and not i.parent.table
+            and i.parent.arg_key in _DATABRICKS_STRING_SLOTS.get(type(i.parent.parent), ())
+        ]
+        if len(strings) == len(quoted):
+            for col in strings:
                 col.replace(sqlglot.exp.Literal.string(col.name))
     _parse_ms = (time.perf_counter() - _t) * 1000
     # AST transforms folded into one combined walk (sanitize comments + VALUES/CTE fixes +
