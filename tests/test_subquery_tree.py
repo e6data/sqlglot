@@ -447,6 +447,79 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                     )
                     self.assertEqual(response.json().get("converted_query"), expected)
 
+    def test_rlike_function_read_as_postgres(self):
+        # RLIKE(a, b) is a function in Databricks and Snowflake, not in Postgres: a region read as
+        # Postgres kept it as an unknown function and e6 rejected it ("No match found for function
+        # signature RLIKE"). The e6 generator writes it as REGEXP_LIKE on every multidialect path,
+        # at the root, in a subquery and in a CTE. A schema-qualified rlike() is left alone. The
+        # request is the planner's with ENABLE_MULTIDIALECT_TRANSPILE on for a PG-gateway (Qlik)
+        # query.
+        from fastapi.testclient import TestClient
+
+        import converter_api
+
+        cond = "NOT RLIKE(LOWER(ua), '.*(bot|crawl).*') AND x = 1"
+        e6_cond = "NOT REGEXP_LIKE(LOWER(ua), '.*(bot|crawl).*') AND x = 1"
+        cases = (
+            ("databricks", f"SELECT a FROM t WHERE {cond}", f"SELECT a FROM t WHERE {e6_cond}"),
+            (
+                "databricks",
+                f"SELECT s.a FROM (SELECT a FROM t WHERE {cond}) AS s",
+                f"SELECT s.a FROM (SELECT a FROM t WHERE {e6_cond}) AS s",
+            ),
+            (
+                "databricks",
+                f"WITH q AS (SELECT a FROM t WHERE {cond}) SELECT a FROM q",
+                f"WITH q AS (SELECT a FROM t WHERE {e6_cond}) SELECT a FROM q",
+            ),
+            (
+                "databricks",
+                "SELECT CASE WHEN rlike(u, '^http') THEN 1 ELSE 0 END AS f FROM t",
+                "SELECT CASE WHEN REGEXP_LIKE(u, '^http') THEN 1 ELSE 0 END AS f FROM t",
+            ),
+            (
+                "snowflake",
+                f"SELECT a FROM t WHERE {cond}",
+                f"SELECT a FROM t WHERE {e6_cond}",
+            ),
+            (
+                "databricks",
+                "SELECT a FROM t WHERE u RLIKE '^http'",
+                "SELECT a FROM t WHERE REGEXP_LIKE(u, '^http')",
+            ),
+            (
+                "databricks",
+                "SELECT a FROM t WHERE REGEXP_LIKE(u, '^http')",
+                "SELECT a FROM t WHERE REGEXP_LIKE(u, '^http')",
+            ),
+            (
+                "databricks",
+                "SELECT a FROM t WHERE s.rlike(u, '^http')",
+                "SELECT a FROM t WHERE s.rlike(u, '^http')",
+            ),
+        )
+        for flag in ("SUBQUERY_TREE_MULTIDIALECT", "SUBQUERY_TREE", None):
+            for inner_dialect, query, expected in cases:
+                with (
+                    self.subTest(flag=flag, inner_dialect=inner_dialect, query=query),
+                    mock.patch.object(converter_api, flag or "SUBQUERY_TREE", bool(flag)),
+                ):
+                    response = TestClient(converter_api.app).post(
+                        "/convert-query",
+                        data={
+                            "query": query,
+                            "from_sql": "postgres",
+                            "feature_flags": json.dumps(
+                                {
+                                    "PRETTY_PRINT": False,
+                                    "MULTIDIALECT": True,
+                                    "INNER_DIALECT": inner_dialect,
+                                }
+                            ),
+                        },
+                    )
+                    self.assertEqual(response.json().get("converted_query"), expected)
+
     def test_inner_dialect_matches_split_path(self):
         # A region that fails the Postgres parse is read as INNER_DIALECT, as in split_pg_outer.
         from fastapi.testclient import TestClient
