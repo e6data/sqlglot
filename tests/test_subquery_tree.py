@@ -354,11 +354,11 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
 
     def test_databricks_double_quoted_strings(self):
         # A Databricks "..." in a value slot (IN, LIKE, RLIKE, comparison right side, BETWEEN,
-        # CASE THEN/ELSE, array_contains) read as Postgres is a string, on every multidialect path,
-        # when the query uses "..." nowhere else (aliases aside). A SELECT item, aggregate or
-        # other function argument, comparison left side, qualified, subquery or IN-field "..."
-        # stays a column, and so does every "..." in a query that quotes any such name (Postgres
-        # SQL: "k1" = "k2") or when INNER_DIALECT is snowflake. A query quoting nothing but
+        # CASE THEN/ELSE, array_contains) read as Postgres is a string, on every multidialect path.
+        # A SELECT item, function argument, comparison left side, qualified, subquery or IN-field
+        # "..." stays a column, and so does every "..." in a query that quotes a Postgres-only
+        # name (FROM "t", t."c", "k1" = "k2") or when INNER_DIALECT is snowflake. A quoted SELECT
+        # item or function argument does not make the query Postgres. A query quoting nothing but
         # THEN/ELSE values is read as Databricks: strings. The request is the planner's with
         # ENABLE_MULTIDIALECT_TRANSPILE on for a PG-gateway (Qlik) query.
         from fastapi.testclient import TestClient
@@ -403,8 +403,16 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                     'SELECT * FROM t1 JOIN t2 ON "k1" = "k2"',
                     'SELECT * FROM t WHERE "a" = "b"',
                     'SELECT CASE WHEN "x" > 0 THEN "col_a" ELSE "col_b" END FROM t',
-                    'SELECT "id" FROM t WHERE x IN ("Robot") AND u LIKE "%instagram%"',
+                    'SELECT a FROM "t" WHERE x = "b"',
+                    'SELECT a FROM t WHERE t."c" = "b"',
                 )
+            ),
+            # A quoted SELECT item or function argument stays a column but leaves the values
+            # strings.
+            (
+                "databricks",
+                'SELECT "id", COALESCE(brand, "NA") FROM t WHERE x IN ("Robot") AND market = "UK"',
+                "SELECT \"id\", COALESCE(brand, \"NA\") FROM t WHERE x IN ('Robot') AND market = 'UK'",
             ),
             (
                 "databricks",
