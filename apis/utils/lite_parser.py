@@ -81,11 +81,16 @@ class LiteParser(Parser):
                     break
                 depth -= 1
             elif depth == 0 and (tt in self._SET_OPS or tt in extra):
-                if not (
-                    tt in self._JOIN_PREFIXES
-                    and index + 1 < len(tokens)
-                    and tokens[index + 1].token_type == TokenType.L_PAREN
-                ):
+                before_paren = (
+                    index + 1 < len(tokens) and tokens[index + 1].token_type == TokenType.L_PAREN
+                )
+                # "* EXCEPT (cols)" is a star modifier in the SELECT list, not a set operation.
+                star_except = (
+                    tt == TokenType.EXCEPT
+                    and index > 0
+                    and tokens[index - 1].token_type == TokenType.STAR
+                )
+                if not (before_paren and (tt in self._JOIN_PREFIXES or star_except)):
                     break
             index += 1
         if index != self._index:
