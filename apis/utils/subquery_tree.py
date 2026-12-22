@@ -21,7 +21,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError, TokenError
 from sqlglot.dialects.dialect import Dialect
-from sqlglot.tokens import Token, Tokenizer
+from sqlglot.tokens import Token, Tokenizer, TokenType
 
 from apis.utils.lite_parser import lite_parse
 from apis.utils.multidialect import MARKER, PLACEHOLDER, _splice
@@ -52,7 +52,22 @@ def build_tree(query: str, tokens=None) -> SQNode:
     """Build the labelled subquery tree. Each subquery's parent is the nearest
     enclosing subquery, else ROOT."""
     _t = time.perf_counter()
-    ast = lite_parse(query, tokens=tokens)
+    if tokens is None:
+        tokens = Dialect().tokenize(query)
+    # Databricks "* EXCEPT (cols)" is a star modifier, not the EXCEPT set operation: hide that
+    # EXCEPT from the structural parse (offsets, and so each subquery's raw_sql, are unchanged).
+    ast = lite_parse(
+        query,
+        tokens=[
+            tok
+            for i, tok in enumerate(tokens)
+            if not (
+                tok.token_type == TokenType.EXCEPT
+                and i
+                and tokens[i - 1].token_type == TokenType.STAR
+            )
+        ],
+    )
     root = SQNode(label="ROOT", raw=query, end=len(query))
 
     nodes: dict[int, SQNode] = {}
