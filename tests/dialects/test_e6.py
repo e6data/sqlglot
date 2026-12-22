@@ -87,14 +87,6 @@ class TestE6(Validator):
             "SELECT ELEMENT_AT(SPLIT(fm.entity_id, '~'), 3) AS x FROM t AS fm",
             read={"postgres": "SELECT SPLIT(fm.entity_id, '~')[2] AS x FROM t fm"},
         )
-        # Any other Databricks col[n] read by the postgres reader is 0-based too.
-        self.validate_all(
-            "SELECT ELEMENT_AT(parentpath, 2), ELEMENT_AT(ELEMENT_AT(a, 1), 3), ELEMENT_AT(m, 'k'), ELEMENT_AT(a, i + 1) FROM t",
-            read={
-                "postgres": "SELECT parentpath[1], a[0][2], m['k'], a[i + 1] FROM t",
-                "databricks": "SELECT parentpath[1], a[0][2], m['k'], a[i + 1] FROM t",
-            },
-        )
 
         # A plain "LATERAL (subquery)" is a standard SQL correlated derived table, not a
         # Spark "LATERAL VIEW <generator>" -- it must emit plain LATERAL, never the invalid
@@ -3980,9 +3972,9 @@ class TestE6(Validator):
         The outer Postgres wrapper must NOT over-capture -- its implicit-alias projections stay
         aliases (they would otherwise collapse to CONCAT once reparsed as Databricks).
 
-        ``arr[1]`` renders ELEMENT_AT(arr, 2) on both paths (a postgres-read subscript is the
-        Databricks 0-based one too); the join's TIMESTAMP_ADD and the implicit aliases show
-        which regions were reparsed as Databricks.
+        ``arr[1]`` is the probe: it renders ELEMENT_AT(arr, 1) on the postgres path but
+        ELEMENT_AT(arr, 2) on the databricks path (0-based indexing), so it shows exactly which
+        regions were reparsed as Databricks.
         """
         import sqlglot
         from sqlglot.dialects import e6 as e6_module
@@ -4012,13 +4004,13 @@ class TestE6(Validator):
             )
 
             # No tell in the join ON -> older behavior: the subquery stays on the postgres path
-            # and the join is unchanged.
+            # (arr[1] -> ELEMENT_AT(arr, 1)) and the join is unchanged.
             self.assertEqual(
                 pg_to_e6(
                     'SELECT "s".x "x" FROM (SELECT arr[1] AS x, k FROM t) AS "s" '
                     'LEFT JOIN dim AS "b" ON "s".k = "b".k'
                 ),
-                'SELECT "s".x AS "x" FROM (SELECT ELEMENT_AT(arr, 2) AS x, k FROM t) AS "s" '
+                'SELECT "s".x AS "x" FROM (SELECT ELEMENT_AT(arr, 1) AS x, k FROM t) AS "s" '
                 'LEFT JOIN dim AS "b" ON "s".k = "b".k',
             )
 
