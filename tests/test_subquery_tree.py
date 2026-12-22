@@ -114,14 +114,19 @@ class TestSubqueryTreeStructure(unittest.TestCase):
                 self.assertEqual([c.raw for c in root.children], ["(SELECT id FROM v)"])
 
     def test_star_except_is_not_a_set_operation(self):
-        # Databricks "* EXCEPT (cols)" sits in the SELECT list. The lite parse reads it as the
-        # EXCEPT set operation and fails ("Expecting )"); the query is then one region, whose own
-        # parse reads it, instead of failing before any region is transpiled. A real EXCEPT
-        # between two queries still splits into its subqueries.
+        # Databricks "* EXCEPT (cols)" sits in the SELECT list. It was read as the EXCEPT set
+        # operation, so the parse failed ("Expecting )") before any region was transpiled. A
+        # real EXCEPT between two queries is still a set operation.
         for query, children in (
             ("SELECT * EXCEPT(market), market AS network FROM t", []),
-            ("SELECT a.* EXCEPT (x), b FROM t a JOIN (SELECT id FROM v) j ON a.id = j.id", []),
-            ("SELECT s.x FROM (SELECT * EXCEPT(market) FROM t) s", []),
+            (
+                "SELECT a.* EXCEPT (x), b FROM t a JOIN (SELECT id FROM v) j ON a.id = j.id",
+                ["(SELECT id FROM v)"],
+            ),
+            (
+                "SELECT s.x FROM (SELECT * EXCEPT(market) FROM t) s",
+                ["(SELECT * EXCEPT(market) FROM t)"],
+            ),
             ("SELECT * FROM t EXCEPT SELECT * FROM (SELECT a FROM u) s", ["(SELECT a FROM u)"]),
             ("SELECT count(*) FROM t EXCEPT (SELECT 1)", ["(SELECT 1)"]),
         ):
@@ -129,22 +134,22 @@ class TestSubqueryTreeStructure(unittest.TestCase):
                 root = build_tree(query)
                 self.assertEqual(reproduce(root), query)
                 self.assertEqual([c.raw for c in root.children], children)
-        for query, expected in (
-            (
-                "SELECT * EXCEPT(market), market AS network FROM t",
-                "SELECT * EXCEPT (market), market AS network FROM t",
+        self.assertEqual(
+            transpile_multidialect(
+                "SELECT * EXCEPT(market), market AS network FROM t", pretty=False
             ),
-            (
-                "SELECT a.* EXCEPT (x), b FROM t a JOIN (SELECT id FROM v) j ON a.id = j.id",
-                "SELECT a.* EXCEPT (x), b FROM t AS a JOIN (SELECT id FROM v) AS j ON a.id = j.id",
+            "SELECT * EXCEPT (market), market AS network FROM t",
+        )
+        # The Postgres outer stays Postgres: "network" is a column, not the string 'network'.
+        self.assertEqual(
+            transpile_multidialect(
+                'select "network" from (SELECT * EXCEPT (market), market AS network FROM t '
+                "WHERE `country` = 'UK') as \"_\"",
+                pretty=False,
             ),
-            (
-                "SELECT s.x FROM (SELECT * EXCEPT(market) FROM t) s",
-                "SELECT s.x FROM (SELECT * EXCEPT (market) FROM t) AS s",
-            ),
-        ):
-            with self.subTest(query=query):
-                self.assertEqual(transpile_multidialect(query, pretty=False), expected)
+            'SELECT "network" FROM (SELECT * EXCEPT (market), market AS network FROM t '
+            'WHERE "country" = \'UK\') AS "_"',
+        )
 
 
 class TestSubqueryTreeTrigger(unittest.TestCase):
