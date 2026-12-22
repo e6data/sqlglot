@@ -52,8 +52,14 @@ def build_tree(query: str, tokens=None) -> SQNode:
     """Build the labelled subquery tree. Each subquery's parent is the nearest
     enclosing subquery, else ROOT."""
     _t = time.perf_counter()
-    ast = lite_parse(query, tokens=tokens)
     root = SQNode(label="ROOT", raw=query, end=len(query))
+    try:
+        ast = lite_parse(query, tokens=tokens)
+    except ParseError:
+        # The lite parse misread the structure (e.g. Databricks "* EXCEPT (cols)" read as the
+        # EXCEPT set operation). Use the whole query as one region; its own parse reads it.
+        logger.info("[TRANSPILE-TIMING] build_tree: lite parse failed, one region")
+        return root
 
     nodes: dict[int, SQNode] = {}
     for sq in ast.find_all(exp.Subquery):
