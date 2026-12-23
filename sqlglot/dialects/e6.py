@@ -2550,24 +2550,6 @@ class E6(Dialect):
                     _variant_root_value(expression.this), _bracket_path_segments(expression)
                 )
 
-            # SPLIT(...) is a Databricks/Spark 0-based array function, so SPLIT(x, d)[0] is the
-            # first token. Emit the 1-based ELEMENT_AT, never a bare bracket: the native executor
-            # reads a bracket from a transpiled dialect as already shifted to 1-based, so an
-            # unshifted SPLIT(x, d)[1] returns the first token instead of the second. The
-            # databricks reader takes the default ELEMENT_AT path below. The postgres reader (the
-            # multidialect outer region) stored the author's 0-based index shifted down by 1
-            # ([0] -> -1), so add 2 to land on ELEMENT_AT(..., 1).
-            if self.from_dialect == "postgres" and isinstance(
-                expression.this, (exp.Split, exp.RegexpSplit)
-            ):
-                idx = seq_get(
-                    apply_index_offset(
-                        expression.this, [e.copy() for e in expression.expressions], 2
-                    ),
-                    0,
-                )
-                return self.func("ELEMENT_AT", expression.this, idx)
-
             # Inside a VALUES clause, map[...] bracket syntax should be preserved
             # as-is. In Databricks MAP() with parens is the constructor; map[...]
             # in VALUES is a literal value that must not be rewritten to ELEMENT_AT.
@@ -2593,7 +2575,9 @@ class E6(Dialect):
             if key_expr and key_expr.is_string:
                 return self.func(func_name, expression.this, key_expr)
 
-            # For numeric keys (array access), apply index offset (E6 uses 1-based indexing)
+            # For numeric keys (array access), apply index offset (E6 uses 1-based indexing).
+            # A postgres-read subscript is the multidialect region's Databricks 0-based index,
+            # which the postgres reader stored shifted down by 1 (col[1] -> 0), so add 2.
             return self.func(
                 func_name,
                 expression.this,
@@ -2601,7 +2585,8 @@ class E6(Dialect):
                     apply_index_offset(
                         expression.this,
                         expression.expressions,
-                        1 - expression.args.get("offset", 0),
+                        (2 if self.from_dialect == "postgres" else 1)
+                        - expression.args.get("offset", 0),
                     ),
                     0,
                 ),
