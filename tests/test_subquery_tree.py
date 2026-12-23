@@ -558,57 +558,6 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                     )
                     self.assertEqual(response.json().get("converted_query"), expected)
 
-    def test_array_subscript_in_postgres_read_region(self):
-        # With a Databricks INNER_DIALECT, col[n] in a region Postgres can parse is still the
-        # Databricks 0-based subscript. It was read as 1-based: parentpath[1] gave
-        # ELEMENT_AT(parentpath, 1) here and ELEMENT_AT(parentpath, 2) with from_sql=databricks,
-        # so the same query returned different rows from a BI tool and from the UI.
-        from fastapi.testclient import TestClient
-
-        import converter_api
-
-        client = TestClient(converter_api.app)
-        query = (
-            "SELECT parentpath[1].code, arr[0], a[0][2], split(c, '/')[1], m['k'], arr[i] FROM t"
-        )
-        shifted = (
-            "SELECT ELEMENT_AT(parentpath, 2).code, ELEMENT_AT(arr, 1), "
-            "ELEMENT_AT(ELEMENT_AT(a, 1), 3), ELEMENT_AT(SPLIT(\"c\", '/'), 2), "
-            "ELEMENT_AT(\"m\", 'k'), ELEMENT_AT(arr, i) FROM t"
-        )
-        as_postgres = (
-            "SELECT ELEMENT_AT(parentpath, 1).code, ELEMENT_AT(arr, 0), "
-            "ELEMENT_AT(ELEMENT_AT(a, 0), 2), ELEMENT_AT(SPLIT(\"c\", '/'), 2), "
-            "ELEMENT_AT(\"m\", 'k'), ELEMENT_AT(arr, i) FROM t"
-        )
-
-        def convert(from_sql, **flags):
-            response = client.post(
-                "/convert-query",
-                data={
-                    "query": query,
-                    "from_sql": from_sql,
-                    "feature_flags": json.dumps({"PRETTY_PRINT": False, **flags}),
-                },
-            )
-            return response.json().get("converted_query")
-
-        for flag in ("SUBQUERY_TREE_MULTIDIALECT", "SUBQUERY_TREE", None):
-            with (
-                self.subTest(flag=flag),
-                mock.patch.object(converter_api, flag or "SUBQUERY_TREE", bool(flag)),
-            ):
-                self.assertEqual(
-                    convert("postgres", MULTIDIALECT=True, INNER_DIALECT="databricks"), shifted
-                )
-                self.assertEqual(convert("databricks"), shifted)
-                # Only a Databricks inner dialect is shifted.
-                self.assertEqual(
-                    convert("postgres", MULTIDIALECT=True, INNER_DIALECT="trino"), as_postgres
-                )
-        # Postgres SQL sent without MULTIDIALECT keeps its 1-based index.
-        self.assertEqual(convert("postgres"), as_postgres)
-
     def test_inner_dialect_matches_split_path(self):
         # A region that fails the Postgres parse is read as INNER_DIALECT, as in split_pg_outer.
         from fastapi.testclient import TestClient

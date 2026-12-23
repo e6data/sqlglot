@@ -19,7 +19,6 @@ from sqlglot.optimizer.qualify_columns import quote_identifiers
 from sqlglot import parse_one
 from sqlglot.dialects.snowflake_backticks import SnowflakeBackticks
 from sqlglot.errors import ParseError, TokenError
-from sqlglot.helper import apply_index_offset
 from apis.utils.multidialect import split_pg_outer, split_custom_sql_alias, _splice
 from apis.utils.subquery_tree import parse_region, transpile_multidialect as subquery_tree_transpile
 from guardrail.main import StorageServiceClient
@@ -227,15 +226,6 @@ def _region_to_e6(
                 and col.arg_key in _DATABRICKS_STRING_SLOTS.get(type(col.parent), ())
             ):
                 col.replace(sqlglot.exp.Literal.string(col.name))
-    # With a Databricks INNER_DIALECT, col[n] in a region read as Postgres is the Databricks
-    # 0-based subscript, but the Postgres reader took it as 1-based: parentpath[1] came out as
-    # ELEMENT_AT(parentpath, 1) here and ELEMENT_AT(parentpath, 2) with from_sql=databricks.
-    # Move integer subscripts up by one. SPLIT(...)[n] is already shifted by the e6 generator;
-    # map keys and computed indexes are not integers and stay as they are.
-    if from_sql == "postgres" and inner_dialect == "databricks" and tree:
-        for bracket in tree.find_all(sqlglot.exp.Bracket):
-            if not isinstance(bracket.this, (sqlglot.exp.Split, sqlglot.exp.RegexpSplit)):
-                bracket.set("expressions", apply_index_offset(bracket.this, bracket.expressions, 1))
     _parse_ms = (time.perf_counter() - _t) * 1000
     # AST transforms folded into one combined walk (sanitize comments + VALUES/CTE fixes +
     # case-sensitive CTE table renaming). Identifier quoting is no longer a separate walk here:
