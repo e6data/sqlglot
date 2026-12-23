@@ -1,5 +1,7 @@
 import itertools
 import json
+import os
+import re
 import unittest
 from unittest import mock
 
@@ -557,6 +559,97 @@ class TestSubqueryTreeTrigger(unittest.TestCase):
                         },
                     )
                     self.assertEqual(response.json().get("converted_query"), expected)
+
+    def test_pg_gateway_array_subscript(self):
+        # The request the planner sends for a PG gateway query when ENABLE_MULTIDIALECT_TRANSPILE
+        # is on (TranspilerService.transpileQuery). The UI sends from_sql=databricks without
+        # MULTIDIALECT, so it never takes this path and is no check of it. A Databricks col[n] is
+        # 0-based, so it is ELEMENT_AT(col, n + 1) whether its region is read as Postgres or, with
+        # a backtick, as Databricks. SPLIT(...)[n] is shifted once; element_at, try_element_at,
+        # map keys and computed indexes are kept. Last, CN's GAM ad delivery dashboard.
+        from fastapi.testclient import TestClient
+
+        import converter_api
+
+        cases = (
+            (
+                "SELECT parentpath[0], parentpath[1].adunitcode, parentpath[2] FROM t",
+                "SELECT ELEMENT_AT(parentpath, 1), ELEMENT_AT(parentpath, 2).adunitcode, "
+                "ELEMENT_AT(parentpath, 3) FROM t",
+            ),
+            (
+                "SELECT SUM(CASE WHEN cardinality(parentpath) > 1 AND "
+                "CONTAINS(parentpath[1].adunitcode, '.native') THEN 1 ELSE 0 END) FROM t",
+                "SELECT SUM(CASE WHEN CARDINALITY(parentpath) > 1 AND "
+                "CONTAINS_SUBSTR(ELEMENT_AT(parentpath, 2).adunitcode, '.native') THEN 1 ELSE 0 END) "
+                "FROM t",
+            ),
+            (
+                "SELECT try_element_at(split(lower(parentpath[1].adunitcode), '[.]'), 2), "
+                "split(code, '/')[1] FROM t",
+                "SELECT TRY_ELEMENT_AT(SPLIT(LOWER(ELEMENT_AT(parentpath, 2).adunitcode), '[.]'), 2), "
+                "ELEMENT_AT(SPLIT(code, '/'), 2) FROM t",
+            ),
+            (
+                "SELECT element_at(parentpath, 2), try_element_at(parentpath, 2), tags['k'], "
+                "a[i + 1] FROM t",
+                "SELECT ELEMENT_AT(parentpath, 2), TRY_ELEMENT_AT(parentpath, 2), "
+                "ELEMENT_AT(tags, 'k'), ELEMENT_AT(a, i + 1) FROM t",
+            ),
+            ("SELECT a[0][2] FROM t", "SELECT ELEMENT_AT(ELEMENT_AT(a, 1), 3) FROM t"),
+            (
+                "SELECT s.x FROM (SELECT parentpath[1] AS x FROM t) AS s",
+                "SELECT s.x FROM (SELECT ELEMENT_AT(parentpath, 2) AS x FROM t) AS s",
+            ),
+            (
+                "WITH c AS (SELECT parentpath[1] AS x FROM t) SELECT x FROM c",
+                'WITH "c" AS (SELECT ELEMENT_AT(parentpath, 2) AS x FROM t) SELECT x FROM "c"',
+            ),
+            (
+                "SELECT parentpath[1], `code` FROM t",
+                'SELECT ELEMENT_AT(parentpath, 2), "code" FROM t',
+            ),
+            (
+                'SELECT "s"."x" FROM (SELECT parentpath[1] AS x, `code` FROM t) AS "s"',
+                'SELECT "s"."x" FROM (SELECT ELEMENT_AT(parentpath, 2) AS x, "code" FROM t) AS "s"',
+            ),
+        )
+        with open(
+            os.path.join(os.path.dirname(__file__), "fixtures", "cn_gam_ad_delivery_summary.sql")
+        ) as f:
+            gam = f.read()
+
+        def convert(query):
+            response = TestClient(converter_api.app).post(
+                "/convert-query",
+                data={
+                    "query": query,
+                    "from_sql": "postgres",
+                    "feature_flags": json.dumps(
+                        {
+                            "USE_TWO_PHASE_QUALIFICATION_SCHEME": False,
+                            "SKIP_E6_TRANSPILATION": False,
+                            "MULTIDIALECT": True,
+                            "INNER_DIALECT": "databricks",
+                            "PRETTY_PRINT": False,
+                        }
+                    ),
+                },
+            )
+            return response.json().get("converted_query")
+
+        for flag in ("SUBQUERY_TREE_MULTIDIALECT", "SUBQUERY_TREE"):
+            with mock.patch.object(converter_api, flag, True):
+                for query, expected in cases:
+                    with self.subTest(flag=flag, query=query):
+                        self.assertEqual(convert(query), expected)
+                with self.subTest(flag=flag, query="CN GAM ad delivery dashboard"):
+                    e6 = convert(gam)
+                    self.assertIn("* EXCEPT (market)", e6)
+                    # The CASE's parentpath[1], parentpath[2], then twelve parentpath[1] in the joins.
+                    self.assertEqual(
+                        re.findall(r"ELEMENT_AT\(parentpath, (\d+)\)", e6), ["2", "3"] + ["2"] * 12
+                    )
 
     def test_inner_dialect_matches_split_path(self):
         # A region that fails the Postgres parse is read as INNER_DIALECT, as in split_pg_outer.
