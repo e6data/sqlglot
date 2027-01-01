@@ -6,6 +6,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
     branches: [ main ]
+  # Manual run: tests, then the transpiler image (gh-pr- tag off main).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -39,3 +41,16 @@ jobs:
       run: |
         source ./.venv/bin/activate
         make check
+
+  # Publishes the transpiler image only after every matrix leg of run-checks
+  # has passed. Tags: gh-pr-3.0.<run>-<sha> for PRs, 3.0.<run>-<sha>
+  # for main; listed in this run's summary tab.
+  build-image:
+    needs: run-checks
+    # Fork PRs get no secrets/OIDC and cannot push; skip instead of failing.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/ci-transpiler.yml
+    secrets: inherit
